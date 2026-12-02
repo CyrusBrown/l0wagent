@@ -275,8 +275,29 @@ def opencode_argv(model: str, effort: str | None, resume: str | None) -> list[st
     return argv
 
 
+GEMINI_THINKING = {"minimal": "MINIMAL", "low": "LOW", "medium": "MEDIUM", "high": "HIGH", "xhigh": "HIGH", "max": "HIGH"}
+
+
+def gemini_config(model: str, effort: str | None) -> dict:
+    """Per-session system settings for Gemini CLI (passed via GEMINI_CLI_SYSTEM_SETTINGS_PATH):
+    OAuth auth, no folder trust prompt, no self-update, and thinkingLevel mapped from effort."""
+    cfg: dict = {
+        "security": {"auth": {"selectedType": "oauth-personal"}, "folderTrust": {"enabled": False}},
+        "general": {"enableAutoUpdate": False, "enableAutoUpdateNotification": False},
+    }
+    level = GEMINI_THINKING.get((effort or "").lower())
+    if level:
+        ov = [{"match": {"model": "chat-base"},
+               "modelConfig": {"generateContentConfig": {"thinkingConfig": {"thinkingLevel": level}}}}]
+        if model and model != "auto":
+            ov.append({"match": {"model": model},
+                       "modelConfig": {"generateContentConfig": {"thinkingConfig": {"thinkingLevel": level}}}})
+        cfg["modelConfigs"] = {"customOverrides": ov}
+    return cfg
+
+
 def gemini_argv(model: str, resume: str | None, reviewer: bool = False) -> list[str]:
-    argv = [GEMINI, "--output-format", "stream-json"]
+    argv = [GEMINI, "--output-format", "stream-json", "--skip-trust"]
     if not reviewer:
         argv += ["--approval-mode", "yolo"]
     if model and model != "auto":
@@ -457,6 +478,9 @@ async def _run_session(sid: str, req: SessionRequest) -> None:
                 env["OPENCODE_CONFIG"] = str(cfg_file)
                 argv = opencode_argv(req.model, req.effort, req.resume_session)
             elif gemini:
+                cfg_file = Path(tmp.name) / "gemini-settings.json"
+                write_private(cfg_file, json.dumps(gemini_config(req.model, req.effort)))
+                env["GEMINI_CLI_SYSTEM_SETTINGS_PATH"] = str(cfg_file)
                 env["GEMINI_SYSTEM_MD"] = str(system_file)
                 argv = gemini_argv(req.model, req.resume_session)
             else:
@@ -943,6 +967,10 @@ async def consult(req: ConsultRequest, x_runner_token: str | None = Header(None)
             env["OPENCODE_CONFIG"] = str(cfg_file)
             argv = opencode_argv(req.model, req.effort, req.resume_session)
         elif gemini:
+            cfg_file = Path(tmp.name) / "gemini-settings.json"
+            cfg_file.write_text(json.dumps(gemini_config(req.model, req.effort)))
+            os.chmod(cfg_file, 0o644)
+            env["GEMINI_CLI_SYSTEM_SETTINGS_PATH"] = str(cfg_file)
             env["GEMINI_SYSTEM_MD"] = str(sys_file)
             argv = gemini_argv(req.model, req.resume_session, reviewer=True)
         else:

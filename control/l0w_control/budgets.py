@@ -374,7 +374,8 @@ class Budgets:
         model, effort = self.resolve(pid, tier)
         kind = self.kind(pid)
         if kind == GOOGLE_AI_PRO:
-            return {"runtime": "gemini-cli", "model": model.removeprefix(GOOGLE_AI_PRO + "/"), "effort": None}
+            return {"runtime": "gemini-cli", "model": model.removeprefix(GOOGLE_AI_PRO + "/"),
+                    "effort": pick_variant(effort, variants(model))}
         if self.models(pid) is None:
             return {"runtime": RUNTIME.get(kind, "claude-code"), "model": model, "effort": effort}
         return {"runtime": "opencode", "model": model, "effort": pick_variant(effort, variants(model))}

@@ -56,10 +56,12 @@ def test_google_ai_pro_provider_catalog_and_runtime_spec(be: SqliteBackend):
     spec = be.budgets.runtime_spec(GOOGLE_AI_PRO, "google-ai-pro/gemini-2.5-pro")
     assert spec == {"runtime": "gemini-cli", "model": "gemini-2.5-pro", "effort": None}
 
-    # Claude-style tier maps to enabled Gemini models by size
+    spec_neon = be.budgets.runtime_spec(GOOGLE_AI_PRO, "google-ai-pro/gemini-4-neon/xhigh")
+    assert spec_neon == {"runtime": "gemini-cli", "model": "gemini-4-neon", "effort": "xhigh"}
+
+    # Claude-style tier maps to enabled Gemini models by size and keeps effort
     spec_mapped = be.budgets.runtime_spec(GOOGLE_AI_PRO, "sonnet/medium")
-    assert spec_mapped["runtime"] == "gemini-cli"
-    assert spec_mapped["model"] == "pro"
+    assert spec_mapped == {"runtime": "gemini-cli", "model": "pro", "effort": "medium"}
 
 
 def test_gemini_cli_adapter_parses_stream_json():

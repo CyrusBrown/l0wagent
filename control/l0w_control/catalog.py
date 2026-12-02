@@ -35,25 +35,29 @@ KNOWN_VARIANTS: dict[str, list[str]] = {
     "opencode-go/claude-haiku-5-5": ["low", "medium", "high", "xhigh", "max"],
 }
 
+GEMINI_EFFORTS = ["low", "medium", "high"]
+GEMINI_4_EFFORTS = ["low", "medium", "high", "xhigh"]
+
 GEMINI_CATALOG: list[dict] = [
-    {"id": "google-ai-pro/auto", "name": "Gemini Auto (CLI default)", "input": 1.25, "output": 10.0, "reasoning": True, "tools": True, "context": 1_000_000, "variants": []},
-    {"id": "google-ai-pro/flash-lite", "name": "Gemini Flash-Lite (alias)", "input": 0.10, "output": 0.40, "reasoning": True, "tools": True, "context": 1_000_000, "variants": []},
-    {"id": "google-ai-pro/flash", "name": "Gemini Flash (alias)", "input": 0.30, "output": 2.50, "reasoning": True, "tools": True, "context": 1_000_000, "variants": []},
-    {"id": "google-ai-pro/pro", "name": "Gemini Pro (alias)", "input": 1.25, "output": 10.0, "reasoning": True, "tools": True, "context": 1_000_000, "variants": []},
-    {"id": "google-ai-pro/gemini-4-hydrogen", "name": "Gemini 4 Hydrogen", "input": 1.50, "output": 7.50, "reasoning": True, "tools": True, "context": 1_000_000, "variants": []},
-    {"id": "google-ai-pro/gemini-4-neon", "name": "Gemini 4 Neon", "input": 3.00, "output": 15.0, "reasoning": True, "tools": True, "context": 1_000_000, "variants": []},
-    {"id": "google-ai-pro/gemini-4-carbon", "name": "Gemini 4 Carbon", "input": 4.00, "output": 20.0, "reasoning": True, "tools": True, "context": 1_000_000, "variants": []},
-    {"id": "google-ai-pro/gemini-3.1-flash-lite", "name": "Gemini 3.1 Flash-Lite", "input": 0.10, "output": 0.40, "reasoning": True, "tools": True, "context": 1_000_000, "variants": []},
-    {"id": "google-ai-pro/gemini-3.5-flash-lite", "name": "Gemini 3.5 Flash-Lite", "input": 0.30, "output": 2.50, "reasoning": True, "tools": True, "context": 1_000_000, "variants": []},
-    {"id": "google-ai-pro/gemini-3.5-flash", "name": "Gemini 3.5 Flash", "input": 0.30, "output": 2.50, "reasoning": True, "tools": True, "context": 1_000_000, "variants": []},
-    {"id": "google-ai-pro/gemini-3.8-flash", "name": "Gemini 3.8 Flash", "input": 0.75, "output": 3.75, "reasoning": True, "tools": True, "context": 1_000_000, "variants": []},
-    {"id": "google-ai-pro/gemini-3-flash-preview", "name": "Gemini 3 Flash Preview", "input": 0.50, "output": 3.00, "reasoning": True, "tools": True, "context": 1_000_000, "variants": []},
-    {"id": "google-ai-pro/gemini-3-pro-preview", "name": "Gemini 3 Pro Preview", "input": 2.00, "output": 12.0, "reasoning": True, "tools": True, "context": 1_000_000, "variants": []},
-    {"id": "google-ai-pro/gemini-3.1-pro-preview", "name": "Gemini 3.1 Pro Preview", "input": 2.00, "output": 12.0, "reasoning": True, "tools": True, "context": 1_000_000, "variants": []},
-    {"id": "google-ai-pro/gemini-2.5-flash-lite", "name": "Gemini 2.5 Flash-Lite", "input": 0.10, "output": 0.40, "reasoning": True, "tools": True, "context": 1_000_000, "variants": []},
-    {"id": "google-ai-pro/gemini-2.5-flash", "name": "Gemini 2.5 Flash", "input": 0.30, "output": 2.50, "reasoning": True, "tools": True, "context": 1_000_000, "variants": []},
-    {"id": "google-ai-pro/gemini-2.5-pro", "name": "Gemini 2.5 Pro", "input": 1.25, "output": 10.0, "reasoning": True, "tools": True, "context": 1_000_000, "variants": []},
+    {"id": "google-ai-pro/auto", "name": "Gemini Auto (CLI default)", "input": 1.25, "output": 10.0, "reasoning": True, "tools": True, "context": 1_000_000, "variants": GEMINI_EFFORTS},
+    {"id": "google-ai-pro/flash-lite", "name": "Gemini Flash-Lite (alias)", "input": 0.10, "output": 0.40, "reasoning": True, "tools": True, "context": 1_000_000, "variants": GEMINI_EFFORTS},
+    {"id": "google-ai-pro/flash", "name": "Gemini Flash (alias)", "input": 0.30, "output": 2.50, "reasoning": True, "tools": True, "context": 1_000_000, "variants": GEMINI_EFFORTS},
+    {"id": "google-ai-pro/pro", "name": "Gemini Pro (alias)", "input": 1.25, "output": 10.0, "reasoning": True, "tools": True, "context": 1_000_000, "variants": GEMINI_EFFORTS},
+    {"id": "google-ai-pro/gemini-4-hydrogen", "name": "Gemini 4 Hydrogen", "input": 1.50, "output": 7.50, "reasoning": True, "tools": True, "context": 1_000_000, "variants": GEMINI_4_EFFORTS},
+    {"id": "google-ai-pro/gemini-4-neon", "name": "Gemini 4 Neon", "input": 3.00, "output": 15.0, "reasoning": True, "tools": True, "context": 1_000_000, "variants": GEMINI_4_EFFORTS},
+    {"id": "google-ai-pro/gemini-4-carbon", "name": "Gemini 4 Carbon", "input": 4.00, "output": 20.0, "reasoning": True, "tools": True, "context": 1_000_000, "variants": GEMINI_4_EFFORTS},
+    {"id": "google-ai-pro/gemini-3.1-flash-lite", "name": "Gemini 3.1 Flash-Lite", "input": 0.10, "output": 0.40, "reasoning": True, "tools": True, "context": 1_000_000, "variants": GEMINI_EFFORTS},
+    {"id": "google-ai-pro/gemini-3.5-flash-lite", "name": "Gemini 3.5 Flash-Lite", "input": 0.30, "output": 2.50, "reasoning": True, "tools": True, "context": 1_000_000, "variants": GEMINI_EFFORTS},
+    {"id": "google-ai-pro/gemini-3.5-flash", "name": "Gemini 3.5 Flash", "input": 0.30, "output": 2.50, "reasoning": True, "tools": True, "context": 1_000_000, "variants": GEMINI_EFFORTS},
+    {"id": "google-ai-pro/gemini-3.8-flash", "name": "Gemini 3.8 Flash", "input": 0.75, "output": 3.75, "reasoning": True, "tools": True, "context": 1_000_000, "variants": GEMINI_EFFORTS},
+    {"id": "google-ai-pro/gemini-3-flash-preview", "name": "Gemini 3 Flash Preview", "input": 0.50, "output": 3.00, "reasoning": True, "tools": True, "context": 1_000_000, "variants": GEMINI_EFFORTS},
+    {"id": "google-ai-pro/gemini-3-pro-preview", "name": "Gemini 3 Pro Preview", "input": 2.00, "output": 12.0, "reasoning": True, "tools": True, "context": 1_000_000, "variants": GEMINI_EFFORTS},
+    {"id": "google-ai-pro/gemini-3.1-pro-preview", "name": "Gemini 3.1 Pro Preview", "input": 2.00, "output": 12.0, "reasoning": True, "tools": True, "context": 1_000_000, "variants": GEMINI_EFFORTS},
+    {"id": "google-ai-pro/gemini-2.5-flash-lite", "name": "Gemini 2.5 Flash-Lite", "input": 0.10, "output": 0.40, "reasoning": True, "tools": True, "context": 1_000_000, "variants": GEMINI_EFFORTS},
+    {"id": "google-ai-pro/gemini-2.5-flash", "name": "Gemini 2.5 Flash", "input": 0.30, "output": 2.50, "reasoning": True, "tools": True, "context": 1_000_000, "variants": GEMINI_EFFORTS},
+    {"id": "google-ai-pro/gemini-2.5-pro", "name": "Gemini 2.5 Pro", "input": 1.25, "output": 10.0, "reasoning": True, "tools": True, "context": 1_000_000, "variants": GEMINI_EFFORTS},
 ]
+GEMINI_VARIANTS: dict[str, list[str]] = {m["id"]: list(m["variants"]) for m in GEMINI_CATALOG}
 
 
 def models(db: Database, provider: str = "opencode-go", refresh: bool = False) -> list[dict]:
@@ -96,4 +100,4 @@ def price(db: Database, model: str) -> tuple[float, float]:
 
 
 def variants(model: str) -> list[str]:
-    return KNOWN_VARIANTS.get(model, [])
+    return KNOWN_VARIANTS.get(model) or GEMINI_VARIANTS.get(model, [])
