@@ -1,4 +1,4 @@
-# The agent's computer: Debian with sudo, dev tools, Claude Code and opencode. Its only network is
+# The agent's computer: Debian with sudo, dev tools, Claude Code, opencode and the Gemini CLI. Its only network is
 # the internal sandbox network; the egress proxy is its only way out.
 FROM python:3.12-slim-bookworm
 LABEL org.opencontainers.image.source=https://github.com/CyrusBrown/l0wagent
@@ -7,8 +7,10 @@ LABEL org.opencontainers.image.source=https://github.com/CyrusBrown/l0wagent
 ARG CLAUDE_CODE_VERSION=stable
 # opencode (for opencode Go) is pinned: its `run --format json` events are what the adapter reads.
 ARG OPENCODE_VERSION=1.18.31
-# Gemini CLI (for Google AI Pro subscription via OAuth): `--output-format stream-json`.
-ARG GEMINI_CLI_VERSION=latest
+# Gemini CLI (for Google AI Pro subscription via OAuth) is pinned: its `--output-format stream-json` events are what the adapter reads.
+ARG GEMINI_CLI_VERSION=0.71.1
+# It needs Node >= 20 and Debian's is 18, so it gets its own Node (the agent's `node` stays Debian's).
+ARG GEMINI_NODE_VERSION=22.23.5
 ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 PYTHONUNBUFFERED=1
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -27,8 +29,17 @@ RUN curl -fsSL https://claude.ai/install.sh | bash -s -- ${CLAUDE_CODE_VERSION} 
 RUN npm install -g --prefix /usr/local "opencode-ai@${OPENCODE_VERSION}" \
  && /usr/local/bin/opencode --version
 
-# Gemini CLI, installed system-wide from npm (for Google AI Pro subscription via Google OAuth).
-RUN npm install -g --prefix /usr/local "@google/gemini-cli@${GEMINI_CLI_VERSION}" \
+# Gemini CLI, on its own Node under /opt/gemini (for Google AI Pro subscription via Google OAuth).
+# The Node tarball is checked against nodejs.org's SHASUMS256.txt.
+ARG TARGETARCH
+RUN arch="$(case "${TARGETARCH:-$(dpkg --print-architecture)}" in amd64) echo x64;; arm64) echo arm64;; *) exit 1;; esac)" \
+ && f="node-v${GEMINI_NODE_VERSION}-linux-${arch}.tar.xz" \
+ && cd /tmp && curl -fsSLO "https://nodejs.org/dist/v${GEMINI_NODE_VERSION}/${f}" \
+ && curl -fsSL "https://nodejs.org/dist/v${GEMINI_NODE_VERSION}/SHASUMS256.txt" | grep " ${f}\$" | sha256sum -c - \
+ && mkdir -p /opt/gemini/node && tar -xJf "${f}" -C /opt/gemini/node --strip-components=1 && rm "${f}" \
+ && PATH=/opt/gemini/node/bin:$PATH npm install -g --prefix /opt/gemini "@google/gemini-cli@${GEMINI_CLI_VERSION}" \
+ && printf '#!/bin/sh\nexec /opt/gemini/node/bin/node /opt/gemini/lib/node_modules/@google/gemini-cli/bundle/gemini.js "$@"\n' > /usr/local/bin/gemini \
+ && chmod 0755 /usr/local/bin/gemini \
  && /usr/local/bin/gemini --version
 
 RUN pip install --no-cache-dir uv \
