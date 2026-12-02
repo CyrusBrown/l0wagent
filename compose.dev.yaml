@@ -109,7 +109,7 @@ services:
       EGRESS_TOKEN: ${L0W_EGRESS_TOKEN:-dev-egress-token}
       SANDBOX_SUBNET: ${SANDBOX_SUBNET:-172.31.240.0/24}
       CHAT_SUBNET: ${CHAT_SUBNET:-172.31.230.0/24}
-      GATED_HOSTS: api.anthropic.com,opencode.ai
+      # GATED_HOSTS (model providers, reachable only with a run's lease) comes from egress.py; don't repeat it here
       DEFAULT_POLICY: ${EGRESS_DEFAULT_POLICY:-allow}
       DATA_DIR: /data
     volumes:
