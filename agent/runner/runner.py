@@ -716,6 +716,34 @@ async def auth_login_code(req: LoginCode, x_runner_token: str | None = Header(No
     return {"ok": proc.returncode == 0 and creds.exists(), "returncode": proc.returncode, "output": text[-1500:]}
 
 
+GEMINI_DIR = Path.home() / ".gemini"
+GEMINI_CREDS = GEMINI_DIR / "oauth_creds.json"
+GOOGLE_AUTH_URL_RE = re.compile(r"https://accounts\.google\.com/[^\s\x1b\x07]+")
+
+
+def _gemini_settings() -> None:
+    """Make Gemini CLI use Google login (OAuth), trust every folder and never self-update.
+
+    Without an auth type it refuses to start ("Please set an Auth method"); headless it also refuses
+    untrusted folders, and its auto-updater fights the pinned install. Merges into existing settings.
+    """
+    path = GEMINI_DIR / "settings.json"
+    try:
+        cfg = json.loads(path.read_text())
+        if not isinstance(cfg, dict):
+            cfg = {}
+    except (OSError, ValueError):
+        cfg = {}
+    sec = cfg.setdefault("security", {})
+    sec.setdefault("auth", {})["selectedType"] = "oauth-personal"
+    sec.setdefault("folderTrust", {})["enabled"] = False
+    gen = cfg.setdefault("general", {})
+    gen["enableAutoUpdate"] = False
+    gen["enableAutoUpdateNotification"] = False
+    GEMINI_DIR.mkdir(mode=0o700, exist_ok=True)
+    path.write_text(json.dumps(cfg, indent=2) + "\n")
+
+
 @app.post("/auth/gemini/login")
 async def auth_gemini_login(x_runner_token: str | None = Header(None)):
     """Start logging the agent in to a Google AI Pro subscription via Gemini CLI OAuth."""
@@ -726,17 +754,19 @@ async def auth_gemini_login(x_runner_token: str | None = Header(None)):
         raise HTTPException(409, "a session is running")
     if _login.get("proc") and _login["proc"].returncode is None:
         _login["proc"].kill()
+    _gemini_settings()
     master, slave = pty.openpty()
-    # NO_BROWSER=true makes Gemini CLI print the Google OAuth URL and wait for the pasted auth code.
+    # Headless (`--prompt`) Gemini CLI refuses manual OAuth, so start the interactive CLI in the pty:
+    # with NO_BROWSER=true it prints the Google sign-in URL and waits for the pasted authorization code.
     proc = await asyncio.create_subprocess_exec(
-        GEMINI, "--prompt", "hi", stdin=slave, stdout=slave, stderr=slave, cwd="/tmp", start_new_session=True,
-        env={**os.environ, "NO_BROWSER": "true", "BROWSER": "/bin/false", "TERM": "dumb"},
+        GEMINI, "--skip-trust", stdin=slave, stdout=slave, stderr=slave, cwd="/tmp", start_new_session=True,
+        env={**os.environ, "NO_BROWSER": "true", "BROWSER": "/bin/false", "TERM": "dumb", "NODE_NO_WARNINGS": "1"},
     )
     os.close(slave)
     _login.update(proc=proc, fd=master, output="", kind="gemini")
-    text = await _login_read(30)
+    text = await _login_read(45)
     _login["output"] = text
-    m = URL_RE.search(text)
+    m = GOOGLE_AUTH_URL_RE.search(text)
     if not m:
         proc.kill()
         raise HTTPException(502, f"no sign-in link from `gemini`: {text[-500:]}")
@@ -749,16 +779,27 @@ async def auth_gemini_login_code(req: LoginCode, x_runner_token: str | None = He
     proc = _login.get("proc")
     if not proc or proc.returncode is not None:
         raise HTTPException(409, "no login in progress: start again")
+    before = GEMINI_CREDS.stat().st_mtime if GEMINI_CREDS.exists() else None
     os.write(_login["fd"], req.code.strip().encode() + b"\r")
-    text = await _login_read(60)
-    try:
-        await asyncio.wait_for(proc.wait(), 30)
-    except TimeoutError:
+    # The interactive CLI doesn't exit after logging in: wait for it to save fresh credentials, then stop it.
+    text, deadline = "", time.time() + 60
+    while time.time() < deadline and proc.returncode is None:
+        text += await _login_read(2)
+        if GEMINI_CREDS.exists() and GEMINI_CREDS.stat().st_mtime != before:
+            await asyncio.sleep(1)  # let it finish writing
+            break
+        if "Failed to authenticate" in text:  # bad/expired code: it re-prompts with a new link; start over
+            break
+    if proc.returncode is None:
         proc.kill()
+        try:
+            await asyncio.wait_for(proc.wait(), 10)
+        except TimeoutError:
+            pass
     os.close(_login["fd"])
     _login.clear()
-    creds = Path.home() / ".gemini" / "oauth_creds.json"
-    return {"ok": creds.exists(), "returncode": proc.returncode, "output": text[-1500:]}
+    ok = GEMINI_CREDS.exists() and GEMINI_CREDS.stat().st_mtime != before
+    return {"ok": ok, "returncode": proc.returncode, "output": text[-1500:]}
 
 
 class SelfTestRequest(BaseModel):

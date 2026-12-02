@@ -5,6 +5,9 @@ Each release's section becomes its GitHub release notes, which the app shows in 
 
 ## Unreleased
 
+- Fixed: adding Google AI Pro failed with "no sign-in link from `gemini`". The Gemini CLI had no login method set, refused
+  untrusted folders and won't do a manual Google login headless; the runner now sets those up and shows the real sign-in link.
+
 - New `ops` container: installs extensions at a pinned commit from a git URL (the web UI will call it; `extensions/.ops.toml`
   records what it installed, and `./l0w extensions sync` reads that file too). `./l0w install` now asks whether the web UI
   may also update this install (default no): that starts `ops-docker`, the one container with the Docker socket, which can only
