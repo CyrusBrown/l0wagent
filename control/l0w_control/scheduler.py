@@ -576,16 +576,20 @@ class Scheduler:
             raise NotFound(f"wakeup {wid}")
         if w["status"] != "planned":
             raise BadRequest("not_planned", f"Wakeup #{wid} is {w['status']}, not planned.")
+        pid = req.provider or w["provider"]
+        if pid not in self.budgets.provider_ids():
+            raise BadRequest("bad_provider", f"Provider {pid} isn't enabled.")
         at = req.at or parse(w["at"])
         budget = req.budget if req.budget is not None else w["budget"]
         tier = req.tier or w["tier"]
-        problem = self.budgets.validate(w["provider"], at, budget, tier, exclude_id=wid, by="owner")  # type: ignore[arg-type]
+        note = w["note"] if req.note is None else (req.note.strip() or None)
+        problem = self.budgets.validate(pid, at, budget, tier, exclude_id=wid, by="owner")  # type: ignore[arg-type]
         if problem:
             raise BadRequest("wakeup_rejected", problem)
-        self.db.ex("UPDATE wakeups SET at=?, budget=?, tier=?, reason=?, updated_at=? WHERE id=?",
-                   (iso(at), budget, tier, req.reason or w["reason"], self.db.now(), wid))  # type: ignore[arg-type]
-        if w["created_by"] == "assistant" and (req.at or req.budget is not None):
-            self._note(f"The owner changed your wakeup #{wid} ({w['reason']}): now {self.budgets.local(at):%a %H:%M}, {budget:g} pts.")  # type: ignore[arg-type]
+        self.db.ex("UPDATE wakeups SET provider=?, at=?, budget=?, tier=?, reason=?, note=?, updated_at=? WHERE id=?",
+                   (pid, iso(at), budget, tier, req.reason or w["reason"], note, self.db.now(), wid))  # type: ignore[arg-type]
+        if w["created_by"] == "assistant" and (req.at or req.budget is not None or req.provider or req.tier):
+            self._note(f"The owner changed your wakeup #{wid} ({w['reason']}): now {self.budgets.local(at):%a %H:%M}, {budget:g} pts ({pid} · {tier}).")  # type: ignore[arg-type]
         self._changed(wid)
         return wakeup_model(self.db, self.db.q1("SELECT * FROM wakeups WHERE id=?", (wid,)))  # type: ignore[arg-type]
 

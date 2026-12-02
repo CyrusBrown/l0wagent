@@ -16,6 +16,10 @@ threads, projects, runs, files (read-only), budget and plan. Each chat is indepe
   each change, before and after. Nothing changes until you approve.
 - **Secrets** are always entered on a secure input card; the chat never sees the value.
 - **Pull in a thread** gives the chat a thread as read-only context.
+- While the chat is replying you can keep typing and send: the message is **queued** and goes as
+  the next turn when the reply ends (also after **Stop**, which stops only the current reply).
+  **Remove** takes a queued message back. An unsent message stays in the box if you leave the chat.
+- A chat opens at its latest message, and follows new ones while you're at the bottom.
 - Chats cost your own usage, not the assistant's allowance. They work with an API key or opencode Go,
   and on the Claude subscription through the chat runtime (a separate, locked-down service that runs
   Claude Code with only the chat's tools).

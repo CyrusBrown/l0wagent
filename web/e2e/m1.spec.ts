@@ -47,6 +47,7 @@ test('set up, log in, wake, watch live, survive a control restart', async ({ pag
   // Start a run and watch it live.
   await page.getByRole('link', { name: 'Runs' }).click()
   await page.getByRole('button', { name: 'Wake now' }).click()
+  await page.getByRole('dialog', { name: 'Wake now' }).getByRole('button', { name: /^Wake now/ }).click()
   await expect(page).toHaveURL(/\/runs\/\d+$/)
   await expect(page.getByText(/A fake session/).first()).toBeVisible({ timeout: 30_000 })
   await page.getByText('Open full timeline →').click()

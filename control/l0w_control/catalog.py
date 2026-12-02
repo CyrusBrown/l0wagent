@@ -35,9 +35,21 @@ KNOWN_VARIANTS: dict[str, list[str]] = {
     "opencode-go/claude-haiku-5-5": ["low", "medium", "high", "xhigh", "max"],
 }
 
+GEMINI_CATALOG: list[dict] = [
+    {"id": "google-ai-pro/flash-lite", "name": "Gemini Flash-Lite (alias)", "input": 0.10, "output": 0.40, "reasoning": True, "tools": True, "context": 1_000_000, "variants": []},
+    {"id": "google-ai-pro/flash", "name": "Gemini Flash (alias)", "input": 0.30, "output": 2.50, "reasoning": True, "tools": True, "context": 1_000_000, "variants": []},
+    {"id": "google-ai-pro/pro", "name": "Gemini Pro (alias)", "input": 1.25, "output": 10.0, "reasoning": True, "tools": True, "context": 1_000_000, "variants": []},
+    {"id": "google-ai-pro/auto", "name": "Gemini Auto (CLI default)", "input": 1.25, "output": 10.0, "reasoning": True, "tools": True, "context": 1_000_000, "variants": []},
+    {"id": "google-ai-pro/gemini-2.5-flash-lite", "name": "Gemini 2.5 Flash-Lite", "input": 0.10, "output": 0.40, "reasoning": True, "tools": True, "context": 1_000_000, "variants": []},
+    {"id": "google-ai-pro/gemini-2.5-flash", "name": "Gemini 2.5 Flash", "input": 0.30, "output": 2.50, "reasoning": True, "tools": True, "context": 1_000_000, "variants": []},
+    {"id": "google-ai-pro/gemini-2.5-pro", "name": "Gemini 2.5 Pro", "input": 1.25, "output": 10.0, "reasoning": True, "tools": True, "context": 1_000_000, "variants": []},
+]
+
 
 def models(db: Database, provider: str = "opencode-go", refresh: bool = False) -> list[dict]:
     """[{id, name, input, output, reasoning, tools, context, variants}] for a provider, cheapest first."""
+    if provider == "google-ai-pro":
+        return list(GEMINI_CATALOG)
     row = db.q1("SELECT value, updated_at FROM kv WHERE key=?", (f"catalog:{provider}",))
     cached = json.loads(row["value"]) if row else None
     fresh = row and parse(row["updated_at"]) > utcnow() - MAX_AGE  # type: ignore[operator]

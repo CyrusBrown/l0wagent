@@ -36,7 +36,7 @@ from typing import TYPE_CHECKING
 from ..api import schemas as s
 from ..auth import iso, parse, utcnow
 from ..backends.base import Conflict, NotFound
-from ..budgets import SUBSCRIPTION, UNIT, Budgets
+from ..budgets import GOOGLE_AI_PRO, SUBSCRIPTION, UNIT, Budgets
 from ..config import Env, Settings
 from ..db import Database
 from ..live import Live
@@ -75,7 +75,7 @@ def run_model(db: Database, row: dict) -> s.Run:
         provider=row["provider"], tier=row["tier"], budget=row["budget"], used=round(row["used"] or 0, 2), deadline=parse(row["deadline"]),
         status=row["status"], started_at=parse(row["started_at"]), ended_at=parse(row["ended_at"]), projects=projects,  # type: ignore[arg-type]
         bucket=row.get("bucket") or "allowance", level=row.get("level"), reviewer_mode=row.get("reviewer_mode") or "off",  # type: ignore[arg-type]
-        wakeup_id=row.get("wakeup_id"), routine_id=row.get("routine_id"), end_reason=row.get("end_reason"),
+        wakeup_id=row.get("wakeup_id"), routine_id=row.get("routine_id"), goal=row.get("goal"), end_reason=row.get("end_reason"),
         ending=ending(row["status"], row.get("end_reason"), row.get("stop_reason"), row.get("result")),
     )
 
@@ -256,7 +256,20 @@ class RunManager:
     # ── starting ───────────────────────────────────────────────────────────
     async def gate(self, provider: str, bucket: str = "allowance", starting: bool = True) -> tuple[bool, str | None, s.UsageReading | None]:
         """May a run on this provider start (or keep going)? Subscription: the usage gate (the
-        sweep uses its ceiling instead of the weekly reserve). API: a key is saved."""
+        sweep uses its ceiling instead of the weekly reserve). Google AI Pro: Gemini CLI OAuth
+        login (or USAGE_UNKNOWN_POLICY=allow). API: a key is saved."""
+        if provider == GOOGLE_AI_PRO:
+            creds = self.env.agent_home / ".gemini" / "oauth_creds.json"
+            if not creds.exists() and str(self.settings.get("USAGE_UNKNOWN_POLICY")).lower() != "allow":
+                try:
+                    h = await self.runner.health()
+                    logged_in = bool(h.get("gemini_logged_in"))
+                except RunnerError:
+                    logged_in = False
+                if not logged_in:
+                    return False, "The agent isn't logged in to Google AI Pro yet (Settings → Providers).", None
+            cap = self.budgets.cap_reason(provider) if starting and bucket != "reply" else None
+            return cap is None, cap, None
         if provider != SUBSCRIPTION:
             if not self.budgets.credential(provider):
                 return False, "No API key is saved for this provider.", None
@@ -284,7 +297,7 @@ class RunManager:
             if paused(self.db, self.budgets.now()):
                 raise Conflict("paused", "Everything is paused. Resume in Settings → System to start runs again.")
             reply = kind == "reply"
-            provider = provider or self.budgets.role("replier" if reply else "worker").provider
+            provider = provider or req.provider or self.budgets.role("replier" if reply else "worker").provider
             if provider not in self.budgets.provider_ids():
                 raise Conflict("no_provider", f"The provider {provider} isn't set up or is turned off.")
             ok, reason, reading = await self.gate(provider, bucket)
@@ -300,16 +313,28 @@ class RunManager:
             elif budget is None:
                 budget = self.settings.get("MANUAL_RUN_PTS")
             now = utcnow()
-            minutes = self.settings.get("REPLY_MAX_MINUTES" if reply else "MANUAL_RUN_MAX_MINUTES" if why == "manual" else "WAKEUP_MAX_MINUTES")
+            minutes = req.max_minutes if req.max_minutes is not None else self.settings.get(
+                "REPLY_MAX_MINUTES" if reply else "MANUAL_RUN_MAX_MINUTES" if why == "manual" else "WAKEUP_MAX_MINUTES"
+            )
             deadline = iso(now + timedelta(minutes=minutes))
-            tier = req.tier or self.budgets.role("replier" if reply else "worker").tier
+            default_tier = self.budgets.role("replier" if reply else "worker").tier
+            if not req.tier and provider != self.budgets.role("replier" if reply else "worker").provider:
+                opts = self.budgets.model_options(provider)
+                default_tier = opts[0] if opts else default_tier
+            tier = req.tier or default_tier
             detail = None if req.reason == "manual" else req.reason
             level = self.budgets.effective(provider).level
-            mode = self.budgets.reviewer_config().mode if kind in ("wakeup", "routine") else "off"
+            mode = req.reviewer_mode if req.reviewer_mode is not None else (self.budgets.reviewer_config().mode if kind in ("wakeup", "routine") else "off")
+            goal = self.vault.redact(req.goal.strip()) if req.goal and req.goal.strip() else None
+            rev_ins = self.vault.redact(req.reviewer_instructions.strip()) if req.reviewer_instructions and req.reviewer_instructions.strip() else None
+            rev_prov = req.reviewer_provider if req.reviewer_provider in self.budgets.provider_ids() else None
+            rev_tier = req.reviewer_tier.strip() if req.reviewer_tier and req.reviewer_tier.strip() else None
+            uwb = None if req.use_whole_budget is None else int(bool(req.use_whole_budget))
             run_id = self.db.ex(
                 "INSERT INTO runs(kind, why, why_detail, provider, tier, budget, status, started_at, deadline, usage_start_pct, thread_id, bucket, wakeup_id, routine_id, "
-                "level, reviewer_mode) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (kind, why, detail, provider, tier, budget, "starting", iso(now), deadline, reading and reading.seven_day_pct, thread_id, bucket, wakeup_id, routine_id, level, mode),
+                "level, reviewer_mode, goal, reviewer_instructions, reviewer_provider, reviewer_tier, use_whole_budget) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (kind, why, detail, provider, tier, budget, "starting", iso(now), deadline, reading and reading.seven_day_pct, thread_id, bucket, wakeup_id, routine_id,
+                 level, mode, goal, rev_ins, rev_prov, rev_tier, uwb),
             )
             label = label or (f"Reply now · {detail}" if reply else "Started by you")
             self.timeline(run_id, Item("control", f"{label} · {tier} · {budget:g} pts ({bucket})", True, {"usage": reading and reading.model_dump(mode="json")}))
@@ -340,14 +365,19 @@ class RunManager:
         "promoted": "a Reply-now run the owner promoted to a full run",
     }
 
-    def _system(self) -> str:
-        stopping = "stopping_use_it.md" if self.settings.get("USE_WHOLE_BUDGET") else "stopping_planned.md"
+    def _use_whole_budget(self, run: dict | None = None) -> bool:
+        if run is not None and run.get("use_whole_budget") is not None:
+            return bool(run["use_whole_budget"])
+        return bool(self.settings.get("USE_WHOLE_BUDGET"))
+
+    def _system(self, run: dict | None = None) -> str:
+        stopping = "stopping_use_it.md" if self._use_whole_budget(run) else "stopping_planned.md"
         return _strip_comment((PROMPTS / "core.md").read_text()) + "\n\n" + _strip_comment((PROMPTS / stopping).read_text()).strip() + self.ext_prompt("system")
 
     def _prompt(self, run_id: int) -> tuple[str, str]:
         run = self.db.q1("SELECT * FROM runs WHERE id=?", (run_id,))
         assert run
-        system = self._system()
+        system = self._system(run)
         detail = run["why_detail"] or ""
         why = self.WHY.get(run["why"], run["why"]).format(detail=detail)
         unit = self.budgets.period_unit(run["provider"] or SUBSCRIPTION)
@@ -359,6 +389,8 @@ class RunManager:
         brief = _strip_comment((PROMPTS / "brief.md").read_text()).format(
             run_id=run_id, why=why, budget=f"{run['budget'] or 0:g}", bucket=bucket, deadline=deadline, tier=run["tier"], level=(run["level"] or "?").capitalize(),
             reviewer=reviewer)
+        if run.get("goal"):
+            brief += "\n\n## Wakeup goal from the owner\n\nFocus this wakeup on the following goal and instructions:\n\n" + run["goal"]
         if run["wakeup_id"]:
             w = self.db.q1("SELECT note FROM wakeups WHERE id=?", (run["wakeup_id"],))
             if w and w["note"]:
@@ -483,9 +515,9 @@ class RunManager:
         spec = self.budgets.runtime_spec(pid, run["tier"])  # type: ignore[index]
         adapter = self.adapter(spec["runtime"])
         if prompt is not None:
-            system = self._system()
+            system = self._system(run)
         elif resume:
-            prompt, system = adapter.interrupted_prompt(reason or "restart"), self._system()
+            prompt, system = adapter.interrupted_prompt(reason or "restart"), self._system(run)
         else:
             prompt, system = self._prompt(run_id)
         env = {**self.vault.env(run_id), **self.budgets.provider_env(pid)}
@@ -737,7 +769,7 @@ class RunManager:
         assert run
         if run["kind"] == "reply" or run["bucket"] == "reply" or run["stop_requested_at"] or not sess.runtime_session or not run["budget"]:
             return False
-        use_it = bool(self.settings.get("USE_WHOLE_BUDGET")) or run["bucket"] == "sweep"
+        use_it = self._use_whole_budget(run) or run["bucket"] == "sweep"
         text = (result or {}).get("text")
         if (ends_idle(text) and not use_it) or self._reached_out(run_id, sess, run):
             return False

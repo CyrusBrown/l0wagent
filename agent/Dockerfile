@@ -7,6 +7,8 @@ LABEL org.opencontainers.image.source=https://github.com/CyrusBrown/l0wagent
 ARG CLAUDE_CODE_VERSION=stable
 # opencode (for opencode Go) is pinned: its `run --format json` events are what the adapter reads.
 ARG OPENCODE_VERSION=1.18.31
+# Gemini CLI (for Google AI Pro subscription via OAuth): `--output-format stream-json`.
+ARG GEMINI_CLI_VERSION=latest
 ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 PYTHONUNBUFFERED=1
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -24,6 +26,10 @@ RUN curl -fsSL https://claude.ai/install.sh | bash -s -- ${CLAUDE_CODE_VERSION} 
 # opencode, installed system-wide from npm (the package ships a native binary per platform).
 RUN npm install -g --prefix /usr/local "opencode-ai@${OPENCODE_VERSION}" \
  && /usr/local/bin/opencode --version
+
+# Gemini CLI, installed system-wide from npm (for Google AI Pro subscription via Google OAuth).
+RUN npm install -g --prefix /usr/local "@google/gemini-cli@${GEMINI_CLI_VERSION}" \
+ && /usr/local/bin/gemini --version
 
 RUN pip install --no-cache-dir uv \
  && python -m venv /opt/runner/venv \
@@ -51,7 +57,7 @@ COPY seed/ /opt/seed/
 # Extensions' managed folders: control writes /work/_inbox/_ext/<name>/<folder>/, the agent reads them as
 # /external/<name>/<folder>/ (read-only like the rest of /work).
 COPY entrypoint.sh /usr/local/sbin/entrypoint.sh
-RUN chmod 0755 /usr/local/bin/assistant /usr/local/bin/assistant-hook /usr/local/sbin/entrypoint.sh /opt/runner/fake_claude.py /opt/runner/fake_opencode.py
+RUN chmod 0755 /usr/local/bin/assistant /usr/local/bin/assistant-hook /usr/local/sbin/entrypoint.sh /opt/runner/fake_claude.py /opt/runner/fake_opencode.py /opt/runner/fake_gemini.py
 
 ENV PATH=/home/agent/.local/bin:$PATH \
     NPM_CONFIG_PREFIX=/home/agent/.local \

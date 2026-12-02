@@ -4,7 +4,7 @@ import type { S } from '../api/client'
 import { useTimeFormat } from '../app/timeFormat'
 import { stamp } from '../components/format'
 import { modelChoices, tierLabel } from '../components/models'
-import { ClaudeLogin } from './Setup'
+import { ClaudeLogin, GoogleLogin } from './Setup'
 import { Chips, ModelPicker, NumberField, Row, Saved, Switch, TextField } from '../components/settings'
 import { usePresence } from '../components/motion'
 import { Select } from '../components/Select'
@@ -65,20 +65,24 @@ export function Budgets() {
   const [err, setErr] = useState<string | null>(null)
   const [savedAt, setSavedAt] = useState(0)
   const [draft, setDraft] = useState<Draft>({})
+  const [selectedPid, setSelectedPid] = useState<string | null>(null)
   const providers = useProviders()
   const o = budget.data
   if (budget.isError) return <div className="error">Couldn't load budgets.</div>
   if (!o) return null
-  const b = o.providers[0]  // the worker's provider
+  const b = (selectedPid ? o.providers.find((p) => p.provider === selectedPid) : null) ?? o.providers[0]
+  const pickProvider = (pid: string) => {
+    if (pid !== b.provider) { setSelectedPid(pid); setDraft({}); setErr(null) }
+  }
   const lim = b.limits
   const done = { onError: (x: unknown) => setErr(problem(x)), onSuccess: () => { setErr(null); setSavedAt(Date.now()) } }
   const isCustom = (k: string) => b.custom.includes(k)
   const next = LEVEL_ORDER[Math.min(LEVEL_ORDER.length - 1, LEVEL_ORDER.indexOf(b.level) + 1)]
   const preset = o.levels.find((l) => l.name === b.level)!.limits
   const levelText = o.levels.find((l) => l.name === b.effective_level)?.text ?? ''
-  // Presets are per week; a monthly budget scales them to the month.
-  const scale = b.period === 'month' ? (Date.parse(b.resets_at) - Date.parse(b.week_start)) / (7 * 86400_000) : 1
-  const per = b.period === 'month' ? 'month' : 'week'
+  // Presets are per week; daily and monthly budgets scale them to the period length.
+  const scale = b.period === 'day' ? 1 / 7 : b.period === 'month' ? (Date.parse(b.resets_at) - Date.parse(b.week_start)) / (7 * 86400_000) : 1
+  const per = b.period === 'day' ? 'day' : b.period === 'month' ? 'month' : 'week'
   const ptsPer = (weekly: number) => `${Math.round(weekly * scale)} pts / ${per}`
   const L = cap(b.level)
   const presetFor = (k: (typeof LIMIT_KEYS)[number]) => (k === 'allowance' ? Math.round(preset.allowance * scale) : preset[k])
@@ -129,8 +133,23 @@ export function Budgets() {
   return (
     <div className="stack" style={{ gap: 28 }}>
       {err && <div className="error" role="alert">{err}</div>}
+      {o.providers.length > 1 && (
+        <section className="set-section">
+          <div className="set-title">Provider limits</div>
+          <div className="chips" role="tablist" aria-label="Choose provider to configure">
+            {o.providers.map((p) => (
+              <button key={p.provider} type="button" role="tab" aria-selected={p.provider === b.provider}
+                className={`chip-opt ${p.provider === b.provider ? 'on' : ''}`}
+                onClick={() => pickProvider(p.provider)}>
+                {p.label} · {Math.round(p.left)} / {Math.round(p.allowance)} pts
+              </button>
+            ))}
+          </div>
+          <div className="sub" style={{ fontSize: 12.5 }}>Each provider has its own points allowance, period, caps, allowed hours, and model list.</div>
+        </section>
+      )}
       <section className="set-section">
-        <div className="set-title">Level{b.kind !== 'claude-subscription' ? ` · ${b.label}` : ''}</div>
+        <div className="set-title">Level{o.providers.length > 1 || b.kind !== 'claude-subscription' ? ` · ${b.label}` : ''}</div>
         <div className="level-grid">
           {o.levels.map((l) => (
             <button key={l.name} className={`level-opt ${b.level === l.name ? 'on' : ''}`} aria-pressed={b.level === l.name} onClick={() => patch.mutate({ provider: b.provider, level: l.name }, done)}>
@@ -141,7 +160,7 @@ export function Budgets() {
         </div>
         <div className="level-text">{levelText}</div>
         <div className="sub" style={{ fontSize: 12.5 }}>
-          1 pt is 0.1% of your Claude subscription's week (1,000 pts a week), or $0.10 on an API key or opencode Go.
+          1 pt is 0.1% of your Claude subscription's week (1,000 pts a week), or $0.10 by default on Google AI Pro, API keys, and opencode Go (adjustable below).
         </div>
       </section>
 
@@ -151,15 +170,18 @@ export function Budgets() {
           {o.providers.map((p) => {
             const whole = p.kind === 'claude-subscription' ? 1000 : Math.max(p.allowance, 1)
             const used = p.used_by_assistant + p.used_by_owner + p.used_by_chat
+            const active = p.provider === b.provider && o.providers.length > 1
             return (
-              <div key={p.provider} className="allowance-row">
+              <div key={p.provider} className="allowance-row"
+                style={{ cursor: o.providers.length > 1 ? 'pointer' : undefined, background: active ? 'var(--rowh)' : undefined, borderRadius: 6 }}
+                onClick={() => o.providers.length > 1 && pickProvider(p.provider)}>
                 <span style={{ font: '500 13.5px var(--sans)' }}>{p.label}</span>
                 <div className="alloc-bar">
                   <div style={{ width: `${Math.min(100, (used / whole) * 100)}%`, background: 'var(--accent)' }} />
                   {p.kind === 'claude-subscription' && <div style={{ width: `${Math.max(0, 100 - o.reserve_weekly_pct)}%`, background: 'var(--accentLine2)', marginLeft: 'auto' }} />}
                 </div>
                 <span className="sub" style={{ fontSize: 12.5, justifySelf: 'end', textAlign: 'right' }}>
-                  {p.native} · {Math.round(p.left)} of {Math.round(p.allowance)}{p.bonus_pts ? ` + ${Math.round(p.bonus_pts)} bonus` : ''} pts left
+                  {p.native} · {Math.round(p.left)} of {Math.round(p.allowance)}{p.bonus_pts ? ` + ${Math.round(p.bonus_pts)} bonus` : ''} pts left ({p.period ?? 'week'})
                 </span>
               </div>
             )
@@ -238,17 +260,23 @@ export function Budgets() {
               <NumberField label="5-hour reserve" value={o.reserve_five_hour_pct} max={100} suffix="%" onCommit={(v) => reserve.mutate({ reserve_five_hour_pct: v }, done)} />
             </Row>
           </> : <>
-            <Row label="Budget period" hint="when the allowance resets">
+            <Row label="Budget period" hint="when this provider's allowance resets">
               {b.period === 'month' && <NumberField label="Reset day" value={b.reset_day ?? 1} min={1} max={28} suffix="day" width={56} onCommit={(v) => patch.mutate({ provider: b.provider, reset_day: v }, done)} />}
               <Select variant="input" value={b.period ?? 'week'} label="Budget period"
-                options={[{ value: 'week' as const, label: 'Weekly' }, { value: 'month' as const, label: 'Monthly' }]}
+                options={[{ value: 'day' as const, label: 'Daily' }, { value: 'week' as const, label: 'Weekly' }, { value: 'month' as const, label: 'Monthly' }]}
                 onChange={(v) => patch.mutate({ provider: b.provider, period: v }, done)} />
             </Row>
-            <Row label="Cap · any 5 hours" hint={`at most this share of the ${per}'s allowance (0 = off)`}>
-              <NumberField label="5-hour cap" value={Math.round((b.caps?.five_hour ?? 0) * 100)} max={100} suffix="%" onCommit={(v) => patch.mutate({ provider: b.provider, caps: { five_hour: v / 100 || null, week: b.caps?.week ?? null } }, done)} />
+            <Row label="Points per $1" hint="how API-priced token cost converts to points on this provider (default 10 = $0.10/pt)">
+              <NumberField label="Points per dollar" value={b.pts_per_usd} min={0.5} max={1000} step={0.5} suffix="pts / $" onCommit={(v) => patch.mutate({ provider: b.provider, pts_per_usd: v }, done)} />
             </Row>
-            <Row label="Cap · any 7 days" hint="opencode Go's own limits are 20% and 50% of its month">
-              <NumberField label="7-day cap" value={Math.round((b.caps?.week ?? 0) * 100)} max={100} suffix="%" onCommit={(v) => patch.mutate({ provider: b.provider, caps: { five_hour: b.caps?.five_hour ?? null, week: v / 100 || null } }, done)} />
+            <Row label="Cap · any 5 hours" hint={`at most this share of the ${per}'s allowance (0 = off)`}>
+              <NumberField label="5-hour cap" value={Math.round((b.caps?.five_hour ?? 0) * 100)} max={100} suffix="%" onCommit={(v) => patch.mutate({ provider: b.provider, caps: { five_hour: v / 100 || null, day: b.caps?.day ?? null, week: b.caps?.week ?? null } }, done)} />
+            </Row>
+            <Row label="Cap · any 24 hours" hint={`at most this share of the ${per}'s allowance in a rolling day (0 = off)`}>
+              <NumberField label="24-hour cap" value={Math.round((b.caps?.day ?? 0) * 100)} max={100} suffix="%" onCommit={(v) => patch.mutate({ provider: b.provider, caps: { five_hour: b.caps?.five_hour ?? null, day: v / 100 || null, week: b.caps?.week ?? null } }, done)} />
+            </Row>
+            <Row label="Cap · any 7 days" hint="opencode Go's own limits are 20% in 5h and 50% in 7 days">
+              <NumberField label="7-day cap" value={Math.round((b.caps?.week ?? 0) * 100)} max={100} suffix="%" onCommit={(v) => patch.mutate({ provider: b.provider, caps: { five_hour: b.caps?.five_hour ?? null, day: b.caps?.day ?? null, week: v / 100 || null } }, done)} />
             </Row>
           </>}
         </div>
@@ -292,9 +320,10 @@ export function Budgets() {
 }
 
 // ── Providers ────────────────────────────────────────────────────────────
-type AddKind = 'claude-subscription' | 'anthropic-api' | 'opencode-go'
+type AddKind = 'claude-subscription' | 'google-ai-pro' | 'anthropic-api' | 'opencode-go'
 const ADDABLE: [AddKind, string, string][] = [
   ['claude-subscription', 'Claude subscription', 'Your Pro or Max plan; the assistant signs in on its own computer. Usage comes from the weekly and 5-hour meter.'],
+  ['google-ai-pro', 'Google AI Pro', 'Your Google AI Pro subscription via Gemini CLI Google OAuth. Supports Gemini Pro, Flash, and Flash-Lite with per-provider point limits.'],
   ['anthropic-api', 'Anthropic API key', 'Pay as you go; 1 pt per $0.10 of the runtime\'s reported cost.'],
   ['opencode-go', 'opencode Go', 'A subscription to open models, run with opencode instead of Claude Code; monthly limits.'],
 ]
@@ -307,6 +336,7 @@ export function Providers() {
   const del = useDeleteProvider()
   const [adding, setAdding] = useState(false)
   const [relogin, setRelogin] = useState(false)
+  const [googleRelogin, setGoogleRelogin] = useState(false)
   const addBtn = useRef<HTMLButtonElement>(null)
   const loggedIn = !!sys.data?.runner.logged_in
   const signedOut = !!sys.data?.runner.login_problem  // a login Anthropic turned down: offer the sign-in right away
@@ -327,8 +357,9 @@ export function Providers() {
             <span className="sub" style={{ fontSize: 12.5, ...(p.kind === 'claude-subscription' && signedOut ? { color: 'var(--badInk)' } : {}) }}>{p.status}</span>
           </div>
           <div className="btns">
-            {p.kind !== 'claude-subscription' && <ReplaceKey p={p} />}
+            {p.kind !== 'claude-subscription' && p.kind !== 'google-ai-pro' && <ReplaceKey p={p} />}
             {p.kind === 'claude-subscription' && !signedOut && <button className="btn small" aria-expanded={relogin} onClick={() => setRelogin(!relogin)}>{relogin ? 'Cancel' : 'Sign in again'}</button>}
+            {p.kind === 'google-ai-pro' && <button className="btn small" aria-expanded={googleRelogin} onClick={() => setGoogleRelogin(!googleRelogin)}>{googleRelogin ? 'Cancel' : 'Sign in with Google'}</button>}
             <button className="btn small" onClick={() => patch.mutate({ id: p.id, enabled: !p.enabled })}>{p.enabled ? 'Turn off' : 'Turn on'}</button>
             {p.kind !== 'claude-subscription' && <button className="btn small danger" onClick={() => del.mutate(p.id)}>Remove</button>}
           </div>
@@ -336,6 +367,12 @@ export function Providers() {
             <div className="stack" style={{ gap: 8, flexBasis: '100%' }}>
               <span className="sub" style={{ fontSize: 12.5 }}>Signs the assistant's computer in again (or into a different Claude account); the new login replaces the old one.</span>
               {sys.data?.runner.reachable ? <ClaudeLogin /> : <span className="sub">The assistant's computer isn't reachable yet; try again when it is.</span>}
+            </div>
+          )}
+          {p.kind === 'google-ai-pro' && googleRelogin && (
+            <div className="stack" style={{ gap: 8, flexBasis: '100%' }}>
+              <span className="sub" style={{ fontSize: 12.5 }}>Signs the assistant's computer in to Google AI Pro via Gemini CLI OAuth.</span>
+              {sys.data?.runner.reachable ? <GoogleLogin done={() => setGoogleRelogin(false)} /> : <span className="sub">The assistant's computer isn't reachable yet; try again when it is.</span>}
             </div>
           )}
           {p.models && <ModelList provider={p} />}
@@ -357,6 +394,11 @@ function AddProvider({ open, available, reachable, close }: { open: boolean; ava
   const { mounted, closing } = usePresence(open)
   useEscape(open, () => (pick ? setPick(null) : close()))
   useEffect(() => { if (open) { setPickRaw(null); setQ('') } }, [open])
+  // Close once the picked provider is connected. Not only from the form's onSuccess: a live
+  // update can refetch the providers before the POST's reply, the form then unmounts (it's no
+  // longer "available"), and React Query skips mutate() callbacks of an unmounted component.
+  const connectedNow = !!pick && !available.some(([k]) => k === pick)
+  useEffect(() => { if (open && connectedNow) { setPickRaw(null); close() } }, [open, connectedNow, close])
   if (!mounted) return null
   const shown = available.filter(([, label, text]) => !q.trim() || `${label} ${text}`.toLowerCase().includes(q.trim().toLowerCase()))
   const chosen = available.find(([k]) => k === pick)
@@ -382,7 +424,9 @@ function AddProvider({ open, available, reachable, close }: { open: boolean; ava
             <span className="sub" style={{ fontSize: 12.5 }}>{chosen[2]}</span>
             {chosen[0] === 'claude-subscription'
               ? (reachable ? <ClaudeLogin /> : <span className="sub">The assistant's computer isn't reachable yet; try again when it is.</span>)
-              : <KeyForm kind={chosen[0]} done={close} />}
+              : chosen[0] === 'google-ai-pro'
+                ? (reachable ? <GoogleLogin done={close} /> : <span className="sub">The assistant's computer isn't reachable yet; try again when it is.</span>)
+                : <KeyForm kind={chosen[0]} done={close} />}
           </div>
         )}
       </div>

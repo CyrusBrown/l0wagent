@@ -60,6 +60,9 @@ class Stack:
         opencode = bindir / "opencode"
         opencode.write_text(f"#!/bin/sh\nexec {sys.executable} {RUNNER / 'fake_opencode.py'} \"$@\"\n")
         opencode.chmod(0o755)
+        gemini = bindir / "gemini"
+        gemini.write_text(f"#!/bin/sh\nexec {sys.executable} {RUNNER / 'fake_gemini.py'} \"$@\"\n")
+        gemini.chmod(0o755)
         assistant = bindir / "assistant"
         assistant.write_text(f"#!/bin/sh\nexec {sys.executable} {REPO / 'agent' / 'bin' / 'assistant'} \"$@\"\n")
         assistant.chmod(0o755)
@@ -87,6 +90,7 @@ class Stack:
             "RUNNER_TOKEN": TOKENS["runner"], "WORKSPACE": str(self.tmp / "workspace"), "RUNNER_STATE_DIR": str(self.tmp / "runner"),
             "RUNNER_SEED": str(self.tmp / "no-seed"), "CLAUDE_BIN": str(self.bindir / "claude"), "CLAUDE_SETTINGS": "/nonexistent",
             "OPENCODE_BIN": str(self.bindir / "opencode"),
+            "GEMINI_BIN": str(self.bindir / "gemini"),
             "RUNNER_HOST": "127.0.0.1", "RUNNER_PORT": str(self.ports["runner"]), "PATH": f"{self.bindir}:{os.environ['PATH']}",
             "FAKE_STEPS": str(self.steps),
             "WORK_DIR": str(self.tmp / "work"), "FAKE_RERUN_DELAY": "3", "FAKE_STEP_DELAY": str(self.delay), "FAKE_CALL_ASSISTANT": "1", "FAKE_CLAUDE_STATE": str(self.tmp / "fake-claude"),

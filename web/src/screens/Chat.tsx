@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import type { S } from '../api/client'
-import { useDraft } from '../api/live'
+import { useDraft as useReplyDraft } from '../api/live'
 import {
   problem, useChat, useChatMessages, useChatPull, useDecideChatCard, useDelivery, usePatchChat, useProviderCatalog, useProviders,
-  uploadChatFile, useReplyNow, useSendChat, useStopChat, useThreads,
+  uploadChatFile, useReplyNow, useSendChat, useStopChat, useThreads, useUnqueueChat,
 } from '../api/queries'
+import { useDraft } from '../components/useDraft'
 import { useOnline } from '../components/online'
 import { isSendKey } from '../components/sendKey'
 import { CodeBox } from '../components/CopyCode'
@@ -27,11 +28,11 @@ export function Chat() {
   const id = Number(useParams().id)
   const chat = useChat(id)
   const msgs = useChatMessages(id)
-  const draft = useDraft(id)
+  const draft = useReplyDraft(id)
   const send = useSendChat(id)
   const online = useOnline()
   const stop = useStopChat(id)
-  const [text, setText] = useState('')
+  const [text, setText, clearText] = useDraft(`chat:${id}`)  // survives leaving the chat and reloads
   const [files, setFiles] = useState<S['ChatFile'][]>([])
   const [uploading, setUploading] = useState(0)
   const [upErr, setUpErr] = useState<string | null>(null)
@@ -45,27 +46,44 @@ export function Chat() {
     }
   }
   const c = chat.data
-  useEffect(() => { scroller.current?.scrollTo({ top: scroller.current.scrollHeight }) }, [msgs.data?.length, draft])
+  const all = msgs.data ?? []
+  const sent = all.filter((m) => !m.data?.queued)
+  const queued = all.filter((m) => m.data?.queued)
+  // Open at the latest message; then follow new ones only while you're at the bottom, so a
+  // reply streaming in doesn't pull the page away from what you're reading higher up.
+  const stick = useRef(true)
+  const opened = useRef<number | null>(null)
+  const ready = !!c && !!msgs.data
+  useLayoutEffect(() => {
+    const el = scroller.current
+    if (!el || !ready) return
+    if (opened.current !== id) { opened.current = id; stick.current = true }
+    if (stick.current) el.scrollTop = el.scrollHeight
+  }, [id, ready, all.length, draft, c?.busy])
   if (chat.isError) return <div className="page"><div className="error">{problem(chat.error)}</div></div>
   if (!c) return null
   const submit = () => {
     const body = text.trim() || (files.length ? 'See the attached files.' : '')
-    if (!body || c.busy || uploading || !online) return
-    send.mutate({ body, upload_ids: files.map((f) => f.id) }, { onSuccess: () => { setText(''); setFiles([]) } })
+    if (!body || uploading || !online || send.isPending) return
+    stick.current = true
+    send.mutate({ body, upload_ids: files.map((f) => f.id) }, { onSuccess: () => { clearText(); setFiles([]) } })
   }
+  const canSend = (!!text.trim() || files.length > 0) && !send.isPending && uploading === 0 && online
   return (
     <div className="thread">
       <ChatHeader chat={c} />
-      <div className="thread-scroll" ref={scroller}>
+      <div className="thread-scroll" ref={scroller}
+        onScroll={(e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80 }}>
         <div className="thread-items" role="log" aria-live="polite" aria-relevant="additions">
-          <Items chatId={id} items={msgs.data ?? []} />
+          <Items chatId={id} items={sent} />
           {c.busy && (draft ? <div className="theirs" aria-busy="true"><Markdown>{draft}</Markdown></div> : <div className="tool-line" role="status">Thinking…</div>)}
+          {queued.map((m) => <Queued key={m.id} chatId={id} m={m} busy={c.busy} />)}
         </div>
       </div>
       <div className="composer-wrap">
         <div className="composer-stack">
           <div className="composer" onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); if (e.dataTransfer.files.length) void attach(e.dataTransfer.files) }}>
-            <textarea rows={2} placeholder="Message" value={text} aria-label="Message" onChange={(e) => setText(e.target.value)}
+            <textarea rows={2} placeholder={c.busy ? 'Message (queued until this reply ends)' : 'Message'} value={text} aria-label="Message" onChange={(e) => setText(e.target.value)}
               onPaste={(e) => { if (e.clipboardData.files.length) { e.preventDefault(); void attach(e.clipboardData.files) } }}
               onKeyDown={(e) => { if (isSendKey(e)) { e.preventDefault(); submit() } }} />
             {(files.length > 0 || uploading > 0) && (
@@ -82,15 +100,32 @@ export function Chat() {
               <input ref={picker} type="file" multiple hidden onChange={(e) => { if (e.target.files) void attach(e.target.files); e.target.value = '' }} aria-label="Attach files" />
               <ModelPicker chat={c} />
               <span style={{ flex: 1 }} />
-              {c.busy
-                ? <button className="btn small" onClick={() => stop.mutate()}>Stop</button>
-                : <button className="send" onClick={submit} disabled={(!text.trim() && !files.length) || send.isPending || uploading > 0 || !online} title="Send (↵)">↑</button>}
+              {c.busy && <button className="btn small" onClick={() => stop.mutate()} title="Stop this reply (anything queued is sent next)">Stop</button>}
+              {(!c.busy || canSend) && <button className="send" onClick={submit} disabled={!canSend}
+                title={c.busy ? 'Queue: sends when this reply ends (↵)' : 'Send (↵)'} aria-label={c.busy ? 'Queue message' : 'Send'}>↑</button>}
             </div>
           </div>
           {!online && <div className="sub" role="status">Chat needs a connection; thread messages can be queued.</div>}
           {(send.error || upErr) && <div className="error">{upErr ?? problem(send.error)}</div>}
         </div>
       </div>
+    </div>
+  )
+}
+
+/** A message written while the chat was replying: it goes as the next turn, and can be taken back until then. */
+function Queued({ chatId, m, busy }: { chatId: number; m: S['ChatMessage']; busy: boolean }) {
+  const unqueue = useUnqueueChat(chatId)
+  const fs = (m.data?.files ?? []) as S['ChatFile'][]
+  return (
+    <div className="mine pending">
+      <div className="bubble">{m.body}</div>
+      {fs.map((f) => <span key={f.id} className="file-chip"><span className="ext">{f.name.split('.').pop()?.toUpperCase().slice(0, 4)}</span>{f.name}</span>)}
+      <div className="via">
+        {busy ? 'Queued · sends when this reply ends' : 'Queued · sends with your next message'}
+        {' · '}<button className="link-btn" disabled={unqueue.isPending} onClick={() => unqueue.mutate(m.id)}>Remove</button>
+      </div>
+      {unqueue.error && <div className="error">{problem(unqueue.error)}</div>}
     </div>
   )
 }

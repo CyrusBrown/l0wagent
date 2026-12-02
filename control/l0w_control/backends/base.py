@@ -150,6 +150,7 @@ class Backend:
     def patch_chat(self, chat_id: int, req: s.ChatPatch) -> s.Chat: raise NotImplementedError
     def chat_messages(self, chat_id: int) -> list[s.ChatMessage]: raise NotImplementedError
     def send_chat_message(self, chat_id: int, req: s.ChatMessageCreate) -> s.ChatMessage: raise NotImplementedError
+    def unqueue_chat_message(self, chat_id: int, message_id: int) -> s.Chat: raise NotImplementedError
     def stop_chat(self, chat_id: int) -> s.Chat: raise NotImplementedError
     def decide_chat_card(self, chat_id: int, message_id: int, req: s.ChatCardDecision) -> s.ChatMessage: raise NotImplementedError
     def chat_handoff(self, chat_id: int, req: s.ChatHandoff) -> s.Chat: raise NotImplementedError
@@ -204,6 +205,9 @@ class Backend:
     # logging the agent in to Claude (M5 wizard); online only
     def claude_login_start(self) -> s.ClaudeLoginStart: raise NotImplementedError
     def claude_login_code(self, req: s.ClaudeLoginCode) -> s.ClaudeLoginResult: raise NotImplementedError
+    def add_google_provider(self) -> s.ProviderInfo: raise NotImplementedError
+    def google_login_start(self) -> s.ClaudeLoginStart: raise NotImplementedError
+    def google_login_code(self, req: s.ClaudeLoginCode) -> s.ClaudeLoginResult: raise NotImplementedError
 
     # notifications (M5)
     def push_key(self) -> s.PushKey: raise NotImplementedError

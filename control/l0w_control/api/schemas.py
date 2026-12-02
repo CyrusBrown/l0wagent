@@ -61,7 +61,7 @@ class BudgetSummary(Model):
     used_by_owner: float = Field(description="The owner's own use outside l0wagent (other apps).")
     used_by_chat: float = Field(description="The owner's 1:1 chats. Owner usage, not an assistant budget; shown as its own line.")
     resets_at: datetime | None = None
-    period: Literal["week", "month"] = "week"
+    period: Literal["day", "week", "month"] = "week"
 
 
 class UsageReading(Model):
@@ -700,14 +700,23 @@ class Run(Model):
     reviewer_mode: Literal["off", "advisor", "monitor", "gate"] = "off"
     wakeup_id: int | None = None
     routine_id: int | None = None
+    goal: str | None = Field(None, description="Owner's wakeup goal or custom instructions for this run.")
     end_reason: str | None = None
     ending: str | None = Field(None, description="How a finished run ended, as a plain sentence ('Stopped: 5-hour usage reached your reserve (70%).'). Null while it is active.")
 
 
 class RunStart(Model):
-    budget: float | None = Field(None, description="Points; default MANUAL_RUN_PTS.")
-    tier: str | None = None
+    budget: float | None = Field(None, gt=0, description="Points; default MANUAL_RUN_PTS.")
+    provider: str | None = Field(None, description="Provider id; default worker role's provider.")
+    tier: str | None = Field(None, description="Model/effort tier; default worker role's tier.")
     reason: str = "manual"
+    goal: str | None = Field(None, max_length=8000, description="Wakeup goal or custom instructions for the assistant for this run.")
+    reviewer_mode: Literal["off", "advisor", "monitor", "gate"] | None = Field(None, description="Override reviewer mode for this run.")
+    reviewer_instructions: str | None = Field(None, max_length=8000, description="Custom instructions to the reviewer for this run only.")
+    reviewer_provider: str | None = Field(None, description="Override reviewer provider for this run.")
+    reviewer_tier: str | None = Field(None, description="Override reviewer model/tier for this run.")
+    max_minutes: float | None = Field(None, gt=1, le=720, description="Override run duration deadline in minutes.")
+    use_whole_budget: bool | None = Field(None, description="Override USE_WHOLE_BUDGET for this run (true = use whole budget, false = stop when goal is done).")
 
 
 TimelineKind = Literal[
@@ -812,6 +821,7 @@ class BudgetCaps(Model):
     """Shares of the period's allowance the assistant may spend in any window (opencode Go: 0.2 and 0.5)."""
 
     five_hour: float | None = Field(None, ge=0, le=1)
+    day: float | None = Field(None, ge=0, le=1)
     week: float | None = Field(None, ge=0, le=1)
 
 
@@ -844,7 +854,7 @@ class ProviderBudget(Model):
     bonus_pts: float = Field(0, description="Bonus points the owner added to this period's allowance (they lapse at the reset).")
     spend_from: datetime | None = Field(None, description="When the owner restarted the assistant's count this period: allowance spend before it doesn't count.")
     allowance_used: float = Field(0, description="What counts against the allowance: the assistant's spend from the allowance since the period start (or spend_from).")
-    period: Literal["week", "month"] = Field("week", description="The budget period: week, or month from reset_day. Fields named week_* mean the period.")
+    period: Literal["day", "week", "month"] = Field("week", description="The budget period: day, week, or month from reset_day. Fields named week_* mean the period.")
     reset_day: int | None = Field(None, description="Monthly periods: the day of the month they reset (1–28).")
     caps: BudgetCaps | None = None
     cap_reason: str | None = Field(None, description="Why the caps stop new runs right now, if they do.")
@@ -873,11 +883,12 @@ class BudgetPatch(Model):
 
     level: LevelName | None = None
     overrides: BudgetLimitsPatch | None = None
-    period: Literal["week", "month"] | None = Field(None, description="Not for the Claude subscription (weekly).")
+    period: Literal["day", "week", "month"] | None = Field(None, description="Not for the Claude subscription (weekly).")
     reset_day: int | None = Field(None, ge=1, le=28)
-    caps: BudgetCaps | None = Field(None, description="Set both shares; 0 or null turns one off.")
+    caps: BudgetCaps | None = Field(None, description="Set window shares; 0 or null turns one off.")
     reply_pts: float | None = None
     fallback_pts: float | None = None
+    pts_per_usd: float | None = Field(None, gt=0, le=1000, description="Non-Claude-subscription providers: points per $1 of API-priced usage (default 10).")
 
 
 class BoostRequest(Model):
@@ -914,14 +925,14 @@ class ProviderModel(Model):
 
 class ProviderInfo(Model):
     id: str
-    kind: str = Field(description="claude-subscription | anthropic-api | opencode-go.")
+    kind: str = Field(description="claude-subscription | anthropic-api | opencode-go | google-ai-pro.")
     label: str
     enabled: bool
     status: str = Field(description="One line: logged in / key saved / usage source.")
     usage_source: str
     has_credential: bool
-    runtime: str = Field("claude-code", description="The agent CLI that runs sessions on it: claude-code or opencode.")
-    models: list[ProviderModel] | None = Field(None, description="opencode providers: the models the assistant may use, in order.")
+    runtime: str = Field("claude-code", description="The agent CLI that runs sessions on it: claude-code, opencode, or gemini-cli.")
+    models: list[ProviderModel] | None = Field(None, description="opencode / Google AI Pro providers: the models the assistant may use, in order.")
 
 
 class ApiProviderCreate(Model):
@@ -1023,13 +1034,16 @@ class WakeupCreate(Model):
     tier: str | None = None
     reason: str = Field("Added by you", max_length=500)
     provider: str | None = None
+    note: str | None = Field(None, max_length=4000)
 
 
 class WakeupPatch(Model):
     at: datetime | None = None
     budget: float | None = Field(None, gt=0)
+    provider: str | None = None
     tier: str | None = None
     reason: str | None = Field(None, max_length=500)
+    note: str | None = Field(None, max_length=4000)
 
 
 class CalendarWindow(Model):
@@ -1376,6 +1390,8 @@ class RunnerHealth(Model):
     busy: bool | None = None
     runtime_version: str | None = None
     logged_in: bool | None = None
+    gemini_logged_in: bool | None = None
+    gemini_version: str | None = None
     login_problem: str | None = Field(None, description="Set when the agent has a Claude login but Anthropic turned it down "
                                                          "(expired or signed out): sign in again.")
     error: str | None = None

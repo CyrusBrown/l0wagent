@@ -355,6 +355,11 @@ export async function subscribePush(label: string): Promise<void> {
 export const useClaudeLoginStart = () => useMutation({ mutationFn: () => ok(api.POST('/api/providers/claude-subscription/login')) })
 export const useClaudeLoginCode = () =>
   useInvalidating((code: string) => ok(api.POST('/api/providers/claude-subscription/login/code', { body: { code } })), [['system'], ['status'], ['budget']])
+export const useAddGoogleProvider = () =>
+  useInvalidating(() => ok(api.POST('/api/providers/google-ai-pro')), [['system'], ['status'], ['budget']])
+export const useGoogleLoginStart = () => useMutation({ mutationFn: () => ok(api.POST('/api/providers/google-ai-pro/login')) })
+export const useGoogleLoginCode = () =>
+  useInvalidating((code: string) => ok(api.POST('/api/providers/google-ai-pro/login/code', { body: { code } })), [['system'], ['status'], ['budget']])
 
 // ── 1:1 chats (M6) ─────────────────────────────────────────────────────────
 // Sending a chat message is online only: replies stream from the model right away.
@@ -370,6 +375,8 @@ export const useSendChat = (id: number) =>
     return ok(api.POST('/api/chats/{chat_id}/messages', { params: { path: { chat_id: id } }, body: { body, upload_ids, idempotency_key: newKey() } }))
   }, chatKeys)
 export const usePatchChat = (id: number) => useInvalidating((b: S['ChatPatch']) => ok(api.PATCH('/api/chats/{chat_id}', { params: { path: { chat_id: id } }, body: b })), chatKeys)
+export const useUnqueueChat = (id: number) =>
+  useInvalidating((message_id: number) => ok(api.DELETE('/api/chats/{chat_id}/messages/{message_id}', { params: { path: { chat_id: id, message_id } } })), chatKeys)
 export const useStopChat = (id: number) => useInvalidating(() => ok(api.POST('/api/chats/{chat_id}/stop', { params: { path: { chat_id: id } } })), chatKeys)
 export const useDecideChatCard = (id: number) =>
   useInvalidating((a: { message_id: number } & S['ChatCardDecision']) =>

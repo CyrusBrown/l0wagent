@@ -113,14 +113,17 @@ export function Chips({ options, value, onChange, label }: { options: { id: stri
   )
 }
 
-/** Every model from the given providers, grouped, with an opencode provider's whole catalog. */
+/** Every model from the given providers, grouped, with each provider's catalog where applicable. */
 export function useAllModels(providers: S['ProviderInfo'][]): { p: S['ProviderInfo']; models: ModelChoice[] }[] {
   const go = providers.find((p) => p.kind === 'opencode-go')
-  const catalog = useProviderCatalog(go?.id ?? 'opencode-go', !!go)
+  const goCatalog = useProviderCatalog(go?.id ?? 'opencode-go', !!go)
+  const gem = providers.find((p) => p.kind === 'google-ai-pro')
+  const gemCatalog = useProviderCatalog(gem?.id ?? 'google-ai-pro', !!gem)
   return providers.map((p) => {
     if (!p.models) return { p, models: modelChoices(p) }
     const enabled = modelChoices(p)
-    const rest = (catalog.data ?? []).filter((m) => !m.enabled).map((m) => ({
+    const cat = p.kind === 'opencode-go' ? goCatalog.data : p.kind === 'google-ai-pro' ? gemCatalog.data : undefined
+    const rest = (cat ?? []).filter((m) => !m.enabled).map((m) => ({
       id: m.id, label: m.name, efforts: m.variants ?? [], price: m.input === 0 && m.output === 0 ? 'free' : `$${m.input ?? '?'} / $${m.output ?? '?'} per M`,
     }))
     return { p, models: [...enabled, ...rest] }
@@ -129,9 +132,9 @@ export function useAllModels(providers: S['ProviderInfo'][]): { p: S['ProviderIn
 
 /** A searchable model dropdown across providers, and the effort as its own dropdown.
  * `providers` limits which providers it offers; `only` limits the models (e.g. a level's). */
-export function ModelPicker({ providers, provider, tier, onChange, label, fixedProvider, compact }: {
+export function ModelPicker({ providers, provider, tier, onChange, label, fixedProvider, compact, disabled }: {
   providers: S['ProviderInfo'][]; provider: string; tier: string; onChange: (provider: string, tier: string) => void; label: string
-  fixedProvider?: boolean; compact?: boolean
+  fixedProvider?: boolean; compact?: boolean; disabled?: boolean
 }) {
   const usable = providers.filter((p) => p.enabled && p.has_credential && (!fixedProvider || p.id === provider))
   const groups = useAllModels(usable)
@@ -144,11 +147,11 @@ export function ModelPicker({ providers, provider, tier, onChange, label, fixedP
   }
   return (
     <span className={`model-picker ${compact ? 'compact' : ''}`}>
-      <Combo label={label} text={cur ? `${cur.label}${usable.length > 1 && !fixedProvider ? ` · ${usable.find((p) => p.id === provider)?.label ?? provider}` : ''}` : model.replace(/^[^/]+\//, '')}
+      <Combo label={label} disabled={disabled} text={cur ? `${cur.label}${usable.length > 1 && !fixedProvider ? ` · ${usable.find((p) => p.id === provider)?.label ?? provider}` : ''}` : model.replace(/^[^/]+\//, '')}
         groups={groups.map(({ p, models }) => ({ id: p.id, label: p.label, items: models.map((m) => ({ id: m.id, label: m.label, meta: m.price, on: p.id === provider && m.id === model })) }))}
         onPick={(gid, id) => { const g = groups.find((x) => x.p.id === gid)!; pick(gid, g.models.find((m) => m.id === id)!) }} compact={compact} />
       {efforts.length > 0 && (
-        <Select variant={compact ? 'pick' : 'input'} value={effort ?? ''} label={`${label} effort`}
+        <Select variant={compact ? 'pick' : 'input'} value={effort ?? ''} label={`${label} effort`} disabled={disabled}
           options={efforts.map((e) => ({ value: e, label: e }))}
           onChange={(v) => onChange(provider, joinTier(model, v || null))} />
       )}
@@ -159,7 +162,7 @@ export function ModelPicker({ providers, provider, tier, onChange, label, fixedP
 type ComboItem = { id: string; label: string; meta?: string; on?: boolean }
 
 /** A button that opens a searchable list (portal-rendered, so it isn't clipped). */
-function Combo({ label, text, groups, onPick, compact }: { label: string; text: string; groups: { id: string; label: string; items: ComboItem[] }[]; onPick: (group: string, id: string) => void; compact?: boolean }) {
+function Combo({ label, text, groups, onPick, compact, disabled }: { label: string; text: string; groups: { id: string; label: string; items: ComboItem[] }[]; onPick: (group: string, id: string) => void; compact?: boolean; disabled?: boolean }) {
   const [open, setOpen] = useState(false)
   const [q, setQ] = useState('')
   const [active, setActive] = useState(0)
@@ -185,7 +188,7 @@ function Combo({ label, text, groups, onPick, compact }: { label: string; text: 
   const shown = groups.map((g) => ({ ...g, items: g.items.filter((i) => !ql || `${i.label} ${i.id} ${g.label}`.toLowerCase().includes(ql)) })).filter((g) => g.items.length)
   const flat = shown.flatMap((g) => g.items.map((i) => ({ g, i })))
   const act = flat.length ? Math.min(active, flat.length - 1) : -1
-  useEffect(() => { if (open && act >= 0) list.current?.querySelector<HTMLElement>(`[data-i="${act}"]`)?.scrollIntoView({ block: 'nearest' }) }, [act, open])
+  useEffect(() => { if (open && act >= 0) list.current?.querySelector<HTMLElement>(`[data-i="${act}"]`)?.scrollIntoView?.({ block: 'nearest' }) }, [act, open])
   const onKey = (e: React.KeyboardEvent) => {
     if (e.key === 'ArrowDown') { e.preventDefault(); if (flat.length) setActive(Math.min(act + 1, flat.length - 1)) }
     else if (e.key === 'ArrowUp') { e.preventDefault(); if (flat.length) setActive(Math.max(act - 1, 0)) }
@@ -195,7 +198,7 @@ function Combo({ label, text, groups, onPick, compact }: { label: string; text: 
     else if (e.key === 'Enter') { e.preventDefault(); const p = flat[act]; if (p) { onPick(p.g.id, p.i.id); close() } }
   }
   return <>
-    <button ref={btn} type="button" className={compact ? 'model-pick combo-btn' : 'input combo-btn'} aria-label={label} aria-haspopup="listbox" aria-expanded={open} onClick={() => (open ? close() : show())}>
+    <button ref={btn} type="button" disabled={disabled} className={compact ? 'model-pick combo-btn' : 'input combo-btn'} aria-label={label} aria-haspopup="listbox" aria-expanded={open} onClick={() => !disabled && (open ? close() : show())}>
       <span className="ellipsis">{text}</span>
     </button>
     {open && pos && createPortal(

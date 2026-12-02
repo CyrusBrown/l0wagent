@@ -11,6 +11,10 @@ export const api = createClient<paths>({
   baseUrl: globalThis.location?.origin ?? '',
   credentials: 'include',
   headers: CLIENT_HEADERS,
+  // Past the browser's HTTP cache (TanStack Query is the cache). Chrome otherwise queues a GET
+  // behind an identical one still in flight; one a proxy holds open after control restarted
+  // then blocks that URL's refetches for good (a run page kept showing "Running").
+  cache: 'no-store',
   fetch: (req) => globalThis.fetch(req), // look fetch up per call (lets tests and the desktop app swap it)
 })
 

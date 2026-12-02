@@ -3335,6 +3335,116 @@
         ]
       }
     },
+    "/api/providers/google-ai-pro": {
+      "post": {
+        "tags": [
+          "budgets"
+        ],
+        "summary": "Add Google Provider",
+        "description": "Enable the Google AI Pro subscription provider (authenticated via Gemini CLI OAuth).",
+        "operationId": "add_google_provider_api_providers_google_ai_pro_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderInfo"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "device": []
+          }
+        ]
+      }
+    },
+    "/api/providers/google-ai-pro/login": {
+      "post": {
+        "tags": [
+          "budgets"
+        ],
+        "summary": "Google Login Start",
+        "description": "Start logging the assistant's computer in to a Google AI Pro subscription via Gemini CLI OAuth.",
+        "operationId": "google_login_start_api_providers_google_ai_pro_login_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClaudeLoginStart"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "device": []
+          }
+        ]
+      }
+    },
+    "/api/providers/google-ai-pro/login/code": {
+      "post": {
+        "tags": [
+          "budgets"
+        ],
+        "summary": "Google Login Code",
+        "description": "Finish the Google AI Pro login with the authorization code.",
+        "operationId": "google_login_code_api_providers_google_ai_pro_login_code_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClaudeLoginCode"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClaudeLoginResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "device": []
+          }
+        ]
+      }
+    },
     "/api/providers/{provider}/catalog": {
       "get": {
         "tags": [
@@ -4549,6 +4659,66 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ChatMessage"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/chats/{chat_id}/messages/{message_id}": {
+      "delete": {
+        "tags": [
+          "chats"
+        ],
+        "summary": "Unqueue Chat Message",
+        "description": "Take back a message queued while the chat was replying, before it's sent.",
+        "operationId": "unqueue_chat_message_api_chats__chat_id__messages__message_id__delete",
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "device": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "chat_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Chat Id"
+            }
+          },
+          {
+            "name": "message_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Message Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Chat"
                 }
               }
             }
@@ -9538,6 +9708,19 @@
             ],
             "title": "Five Hour"
           },
+          "day": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Day"
+          },
           "week": {
             "anyOf": [
               {
@@ -9806,6 +9989,7 @@
               {
                 "type": "string",
                 "enum": [
+                  "day",
                   "week",
                   "month"
                 ]
@@ -9839,7 +10023,7 @@
                 "type": "null"
               }
             ],
-            "description": "Set both shares; 0 or null turns one off."
+            "description": "Set window shares; 0 or null turns one off."
           },
           "reply_pts": {
             "anyOf": [
@@ -9862,6 +10046,20 @@
               }
             ],
             "title": "Fallback Pts"
+          },
+          "pts_per_usd": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1000.0,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pts Per Usd",
+            "description": "Non-Claude-subscription providers: points per $1 of API-priced usage (default 10)."
           }
         },
         "additionalProperties": false,
@@ -9913,6 +10111,7 @@
           "period": {
             "type": "string",
             "enum": [
+              "day",
               "week",
               "month"
             ],
@@ -16035,11 +16234,12 @@
           "period": {
             "type": "string",
             "enum": [
+              "day",
               "week",
               "month"
             ],
             "title": "Period",
-            "description": "The budget period: week, or month from reset_day. Fields named week_* mean the period.",
+            "description": "The budget period: day, week, or month from reset_day. Fields named week_* mean the period.",
             "default": "week"
           },
           "reset_day": {
@@ -16131,7 +16331,7 @@
           "kind": {
             "type": "string",
             "title": "Kind",
-            "description": "claude-subscription | anthropic-api | opencode-go."
+            "description": "claude-subscription | anthropic-api | opencode-go | google-ai-pro."
           },
           "label": {
             "type": "string",
@@ -16157,7 +16357,7 @@
           "runtime": {
             "type": "string",
             "title": "Runtime",
-            "description": "The agent CLI that runs sessions on it: claude-code or opencode.",
+            "description": "The agent CLI that runs sessions on it: claude-code, opencode, or gemini-cli.",
             "default": "claude-code"
           },
           "models": {
@@ -16173,7 +16373,7 @@
               }
             ],
             "title": "Models",
-            "description": "opencode providers: the models the assistant may use, in order."
+            "description": "opencode / Google AI Pro providers: the models the assistant may use, in order."
           }
         },
         "additionalProperties": false,
@@ -17278,6 +17478,18 @@
             ],
             "title": "Routine Id"
           },
+          "goal": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Goal",
+            "description": "Owner's wakeup goal or custom instructions for this run."
+          },
           "end_reason": {
             "anyOf": [
               {
@@ -17450,7 +17662,8 @@
           "budget": {
             "anyOf": [
               {
-                "type": "number"
+                "type": "number",
+                "exclusiveMinimum": 0.0
               },
               {
                 "type": "null"
@@ -17458,6 +17671,18 @@
             ],
             "title": "Budget",
             "description": "Points; default MANUAL_RUN_PTS."
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider",
+            "description": "Provider id; default worker role's provider."
           },
           "tier": {
             "anyOf": [
@@ -17468,12 +17693,107 @@
                 "type": "null"
               }
             ],
-            "title": "Tier"
+            "title": "Tier",
+            "description": "Model/effort tier; default worker role's tier."
           },
           "reason": {
             "type": "string",
             "title": "Reason",
             "default": "manual"
+          },
+          "goal": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 8000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Goal",
+            "description": "Wakeup goal or custom instructions for the assistant for this run."
+          },
+          "reviewer_mode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "off",
+                  "advisor",
+                  "monitor",
+                  "gate"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reviewer Mode",
+            "description": "Override reviewer mode for this run."
+          },
+          "reviewer_instructions": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 8000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reviewer Instructions",
+            "description": "Custom instructions to the reviewer for this run only."
+          },
+          "reviewer_provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reviewer Provider",
+            "description": "Override reviewer provider for this run."
+          },
+          "reviewer_tier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reviewer Tier",
+            "description": "Override reviewer model/tier for this run."
+          },
+          "max_minutes": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 720.0,
+                "exclusiveMinimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Minutes",
+            "description": "Override run duration deadline in minutes."
+          },
+          "use_whole_budget": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Use Whole Budget",
+            "description": "Override USE_WHOLE_BUDGET for this run (true = use whole budget, false = stop when goal is done)."
           }
         },
         "additionalProperties": false,
@@ -17549,6 +17869,28 @@
               }
             ],
             "title": "Logged In"
+          },
+          "gemini_logged_in": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gemini Logged In"
+          },
+          "gemini_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gemini Version"
           },
           "login_problem": {
             "anyOf": [
@@ -20106,6 +20448,18 @@
               }
             ],
             "title": "Provider"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 4000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
           }
         },
         "additionalProperties": false,
@@ -20143,6 +20497,17 @@
             ],
             "title": "Budget"
           },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
+          },
           "tier": {
             "anyOf": [
               {
@@ -20165,6 +20530,18 @@
               }
             ],
             "title": "Reason"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 4000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
           }
         },
         "additionalProperties": false,

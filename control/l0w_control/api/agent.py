@@ -533,6 +533,7 @@ NOTE_MAX = 8000  # a wakeup note: a few paragraphs, not a document (point at a f
 class WakeIn(BaseModel):
     at: str
     budget: float = Field(gt=0, le=1000)
+    provider: str | None = None
     tier: str | None = None
     reason: str = Field(min_length=3, max_length=300)
     note: str | None = Field(None, max_length=NOTE_MAX)
@@ -551,7 +552,10 @@ def wake_plan(request: Request) -> dict:
 @router.post("/wake")
 def wake_at(body: WakeIn, request: Request) -> dict:
     be = _be(request)
-    w = be.scheduler.plan(_worker(be), _when(be, body.at), body.budget, body.tier, be.vault.redact(body.reason) or body.reason, by="assistant",
+    pid = body.provider or _worker(be)
+    if pid not in be.budgets.provider_ids():
+        raise HTTPException(400, f"Provider {pid} isn't enabled. Enabled: {', '.join(be.budgets.provider_ids())}.")
+    w = be.scheduler.plan(pid, _when(be, body.at), body.budget, body.tier, be.vault.redact(body.reason) or body.reason, by="assistant",
                           note=_note_text(be, body.note))
     run_id = be.runs_mgr.active_run_id()
     if run_id:

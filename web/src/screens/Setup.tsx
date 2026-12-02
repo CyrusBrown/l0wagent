@@ -1,6 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
-import { problem, useAddApiProvider, useBudget, useClaudeLoginCode, useClaudeLoginStart, useLogin, usePatchBudget, useProviders, useSelftest, useSetupOwner, useSystem } from '../api/queries'
+import { problem, useAddApiProvider, useAddGoogleProvider, useBudget, useClaudeLoginCode, useClaudeLoginStart, useGoogleLoginCode, useGoogleLoginStart, useLogin, usePatchBudget, useProviders, useSelftest, useSetupOwner, useSystem } from '../api/queries'
 import { SelfTestList } from './Settings'
 import { Select } from '../components/Select'
 
@@ -164,6 +164,46 @@ export function ClaudeLogin() {
       )}
       {start.error && <div className="error">{problem(start.error)}</div>}
       <div className="sub" style={{ fontSize: 12.5 }}>Or on the server: <code>./l0w claude-login</code>. You can continue now and sign in later (Settings → Providers).</div>
+    </div>
+  )
+}
+
+/** Sign the assistant in to Google AI Pro via Gemini CLI OAuth (or connect if already signed in). */
+export function GoogleLogin({ done }: { done?: () => void }) {
+  const sys = useSystem()
+  const add = useAddGoogleProvider()
+  const start = useGoogleLoginStart()
+  const finish = useGoogleLoginCode()
+  const [code, setCode] = useState('')
+  const already = !!sys.data?.runner.gemini_logged_in
+  if (finish.data?.ok) return <div className="done">{finish.data.message}</div>
+  return (
+    <div className="stack" style={{ gap: 8 }}>
+      {!start.data ? (
+        <div className="btns">
+          <button type="button" className="btn primary" disabled={start.isPending} onClick={() => start.mutate()}>{start.isPending ? 'Starting…' : 'Sign in with Google'}</button>
+          {already && (
+            <button type="button" className="btn" disabled={add.isPending} onClick={() => add.mutate(undefined, { onSuccess: () => done?.() })}>
+              {add.isPending ? 'Connecting…' : 'Use existing Google login'}
+            </button>
+          )}
+        </div>
+      ) : (
+        <>
+          <div className="sub" style={{ fontSize: 13, lineHeight: 1.6 }}>
+            1. <a href={start.data.url} target="_blank" rel="noreferrer">Open Google sign-in</a> with your Google AI Pro account.<br />
+            2. Paste the authorization code it shows:
+          </div>
+          <div className="inline-edit">
+            <input className="input" value={code} onChange={(e) => setCode(e.target.value)} placeholder="Authorization code from Google" aria-label="Authorization code from Google" style={{ maxWidth: 320 }} />
+            <button type="button" className="btn primary" disabled={code.trim().length < 4 || finish.isPending} onClick={() => finish.mutate(code.trim(), { onSuccess: (r) => { if (r.ok) done?.() } })}>{finish.isPending ? 'Checking…' : 'Finish'}</button>
+          </div>
+          {finish.data && !finish.data.ok && <div className="error">{finish.data.message} <button type="button" className="link-btn" onClick={() => { finish.reset(); setCode(''); start.mutate() }}>Start again</button></div>}
+        </>
+      )}
+      {start.error && <div className="error">{problem(start.error)}</div>}
+      {add.error && <div className="error">{problem(add.error)}</div>}
+      <div className="sub" style={{ fontSize: 12.5 }}>Runs via Gemini CLI (<code>@google/gemini-cli</code>) using your Google AI Pro subscription.</div>
     </div>
   )
 }

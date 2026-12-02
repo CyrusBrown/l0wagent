@@ -38,7 +38,11 @@ SANDBOX_NET = ipaddress.ip_network(os.environ.get("SANDBOX_SUBNET", "172.31.240.
 # or the lease say; the chat is the owner's own usage, so it needs no run lease.
 CHAT_NET = ipaddress.ip_network(os.environ["CHAT_SUBNET"], strict=False) if os.environ.get("CHAT_SUBNET") else None
 CHAT_HOSTS = [h.strip().lower() for h in os.environ.get("CHAT_HOSTS", "api.anthropic.com").split(",") if h.strip()]
-GATED_HOSTS = [h.strip().lower() for h in os.environ.get("GATED_HOSTS", "api.anthropic.com,opencode.ai").split(",") if h.strip()]
+GATED_HOSTS = [
+    h.strip().lower()
+    for h in os.environ.get("GATED_HOSTS", "api.anthropic.com,opencode.ai,cloudcode-pa.googleapis.com,generativelanguage.googleapis.com,oauth2.googleapis.com").split(",")
+    if h.strip()
+]
 DEFAULT_POLICY = os.environ.get("DEFAULT_POLICY", "allow").lower()  # allow | deny (allowlist mode)
 RETENTION_DAYS = int(os.environ.get("RETENTION_DAYS", "90"))
 DATA_DIR = os.environ.get("DATA_DIR", "/data")

@@ -942,6 +942,66 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/providers/google-ai-pro": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Add Google Provider
+         * @description Enable the Google AI Pro subscription provider (authenticated via Gemini CLI OAuth).
+         */
+        post: operations["add_google_provider_api_providers_google_ai_pro_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/providers/google-ai-pro/login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Google Login Start
+         * @description Start logging the assistant's computer in to a Google AI Pro subscription via Gemini CLI OAuth.
+         */
+        post: operations["google_login_start_api_providers_google_ai_pro_login_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/providers/google-ai-pro/login/code": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Google Login Code
+         * @description Finish the Google AI Pro login with the authorization code.
+         */
+        post: operations["google_login_code_api_providers_google_ai_pro_login_code_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/providers/{provider}/catalog": {
         parameters: {
             query?: never;
@@ -1207,6 +1267,26 @@ export interface paths {
         /** Send Chat Message */
         post: operations["send_chat_message_api_chats__chat_id__messages_post"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/chats/{chat_id}/messages/{message_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Unqueue Chat Message
+         * @description Take back a message queued while the chat was replying, before it's sent.
+         */
+        delete: operations["unqueue_chat_message_api_chats__chat_id__messages__message_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -2967,6 +3047,8 @@ export interface components {
         BudgetCaps: {
             /** Five Hour */
             five_hour?: number | null;
+            /** Day */
+            day?: number | null;
             /** Week */
             week?: number | null;
         };
@@ -3052,15 +3134,20 @@ export interface components {
              * Period
              * @description Not for the Claude subscription (weekly).
              */
-            period?: ("week" | "month") | null;
+            period?: ("day" | "week" | "month") | null;
             /** Reset Day */
             reset_day?: number | null;
-            /** @description Set both shares; 0 or null turns one off. */
+            /** @description Set window shares; 0 or null turns one off. */
             caps?: components["schemas"]["BudgetCaps"] | null;
             /** Reply Pts */
             reply_pts?: number | null;
             /** Fallback Pts */
             fallback_pts?: number | null;
+            /**
+             * Pts Per Usd
+             * @description Non-Claude-subscription providers: points per $1 of API-priced usage (default 10).
+             */
+            pts_per_usd?: number | null;
         };
         /** BudgetSummary */
         BudgetSummary: {
@@ -3092,7 +3179,7 @@ export interface components {
              * @default week
              * @enum {string}
              */
-            period?: "week" | "month";
+            period?: "day" | "week" | "month";
         };
         /** Calendar */
         Calendar: {
@@ -5547,11 +5634,11 @@ export interface components {
             allowance_used?: number;
             /**
              * Period
-             * @description The budget period: week, or month from reset_day. Fields named week_* mean the period.
+             * @description The budget period: day, week, or month from reset_day. Fields named week_* mean the period.
              * @default week
              * @enum {string}
              */
-            period?: "week" | "month";
+            period?: "day" | "week" | "month";
             /**
              * Reset Day
              * @description Monthly periods: the day of the month they reset (1–28).
@@ -5578,7 +5665,7 @@ export interface components {
             id: string;
             /**
              * Kind
-             * @description claude-subscription | anthropic-api | opencode-go.
+             * @description claude-subscription | anthropic-api | opencode-go | google-ai-pro.
              */
             kind: string;
             /** Label */
@@ -5596,13 +5683,13 @@ export interface components {
             has_credential: boolean;
             /**
              * Runtime
-             * @description The agent CLI that runs sessions on it: claude-code or opencode.
+             * @description The agent CLI that runs sessions on it: claude-code, opencode, or gemini-cli.
              * @default claude-code
              */
             runtime?: string;
             /**
              * Models
-             * @description opencode providers: the models the assistant may use, in order.
+             * @description opencode / Google AI Pro providers: the models the assistant may use, in order.
              */
             models?: components["schemas"]["ProviderModel"][] | null;
         };
@@ -6023,6 +6110,11 @@ export interface components {
             wakeup_id?: number | null;
             /** Routine Id */
             routine_id?: number | null;
+            /**
+             * Goal
+             * @description Owner's wakeup goal or custom instructions for this run.
+             */
+            goal?: string | null;
             /** End Reason */
             end_reason?: string | null;
             /**
@@ -6078,13 +6170,56 @@ export interface components {
              * @description Points; default MANUAL_RUN_PTS.
              */
             budget?: number | null;
-            /** Tier */
+            /**
+             * Provider
+             * @description Provider id; default worker role's provider.
+             */
+            provider?: string | null;
+            /**
+             * Tier
+             * @description Model/effort tier; default worker role's tier.
+             */
             tier?: string | null;
             /**
              * Reason
              * @default manual
              */
             reason?: string;
+            /**
+             * Goal
+             * @description Wakeup goal or custom instructions for the assistant for this run.
+             */
+            goal?: string | null;
+            /**
+             * Reviewer Mode
+             * @description Override reviewer mode for this run.
+             */
+            reviewer_mode?: ("off" | "advisor" | "monitor" | "gate") | null;
+            /**
+             * Reviewer Instructions
+             * @description Custom instructions to the reviewer for this run only.
+             */
+            reviewer_instructions?: string | null;
+            /**
+             * Reviewer Provider
+             * @description Override reviewer provider for this run.
+             */
+            reviewer_provider?: string | null;
+            /**
+             * Reviewer Tier
+             * @description Override reviewer model/tier for this run.
+             */
+            reviewer_tier?: string | null;
+            /**
+             * Max Minutes
+             * @description Override run duration deadline in minutes.
+             */
+            max_minutes?: number | null;
+            /**
+             * Use Whole Budget
+             * @description Override USE_WHOLE_BUDGET for this run (true = use whole budget, false = stop when goal is done).
+             */
+            use_whole_budget?: boolean | null;
         };
         /** RunThread */
         RunThread: {
@@ -6113,6 +6248,10 @@ export interface components {
             runtime_version?: string | null;
             /** Logged In */
             logged_in?: boolean | null;
+            /** Gemini Logged In */
+            gemini_logged_in?: boolean | null;
+            /** Gemini Version */
+            gemini_version?: string | null;
             /**
              * Login Problem
              * @description Set when the agent has a Claude login but Anthropic turned it down (expired or signed out): sign in again.
@@ -7086,6 +7225,8 @@ export interface components {
             reason?: string;
             /** Provider */
             provider?: string | null;
+            /** Note */
+            note?: string | null;
         };
         /** WakeupPatch */
         WakeupPatch: {
@@ -7093,10 +7234,14 @@ export interface components {
             at?: string | null;
             /** Budget */
             budget?: number | null;
+            /** Provider */
+            provider?: string | null;
             /** Tier */
             tier?: string | null;
             /** Reason */
             reason?: string | null;
+            /** Note */
+            note?: string | null;
         };
         /**
          * LiveEvent
@@ -9061,6 +9206,79 @@ export interface operations {
             };
         };
     };
+    add_google_provider_api_providers_google_ai_pro_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderInfo"];
+                };
+            };
+        };
+    };
+    google_login_start_api_providers_google_ai_pro_login_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClaudeLoginStart"];
+                };
+            };
+        };
+    };
+    google_login_code_api_providers_google_ai_pro_login_code_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClaudeLoginCode"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClaudeLoginResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     provider_catalog_api_providers__provider__catalog_get: {
         parameters: {
             query?: {
@@ -9805,6 +10023,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ChatMessage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    unqueue_chat_message_api_chats__chat_id__messages__message_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                chat_id: number;
+                message_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Chat"];
                 };
             };
             /** @description Validation Error */

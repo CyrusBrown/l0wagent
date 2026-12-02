@@ -108,9 +108,23 @@ class Reviewer:
         return self.db.ex("INSERT INTO reviewer_messages(run_id, sender, kind, body, reply_to, delivered_at, created_at) VALUES(?,?,?,?,?,?,?)",
                           (run_id, sender, kind, self.redact(body.strip())[:20000], reply_to, self.db.now() if delivered else None, self.db.now()))
 
-    # ── one turn ───────────────────────────────────────────────────────────
-    def _system(self) -> str:
+    def _use_whole_budget(self, run: dict | None = None) -> bool:
+        if run is not None and run.get("use_whole_budget") is not None:
+            return bool(run["use_whole_budget"])
+        return bool(self.settings.get("USE_WHOLE_BUDGET"))
+
+    def _rev_provider_tier(self, run: dict) -> tuple[str, str]:
         cfg = self.budgets.reviewer_config()
+        pid = run.get("reviewer_provider") or cfg.provider
+        if pid not in self.budgets.provider_ids():
+            pid = cfg.provider if cfg.provider in self.budgets.provider_ids() else run["provider"]
+        tier = run.get("reviewer_tier") or cfg.tier
+        return pid, tier
+
+    # ── one turn ───────────────────────────────────────────────────────────
+    def _system(self, run: dict | None = None) -> str:
+        cfg = self.budgets.reviewer_config()
+        mode = (run or {}).get("reviewer_mode") or cfg.mode
         if cfg.change_tier:
             tier_text = ("## Setting the assistant's tier\nYou may move the assistant to another tier for this wakeup when the work turns out harder or "
                          f"easier than its tier suits. Allowed: {', '.join(cfg.tier_choices)}; at most {cfg.max_tier_changes} changes per wakeup. "
@@ -121,16 +135,21 @@ class Reviewer:
         from .runs.manager import _strip_comment
 
         worker, me = self.budgets.role("worker"), self.budgets.role("reviewer")
-        wlabel, mlabel = self.budgets._row(worker.provider)["label"], self.budgets._row(me.provider)["label"]
-        worker_text = (f"The assistant runs on {wlabel} (default tier {worker.tier}). A tier change keeps its conversation, so it can only "
+        wpid = (run or {}).get("provider") or worker.provider
+        wtier = (run or {}).get("tier") or worker.tier
+        mpid, mtier = self._rev_provider_tier(run) if run else (me.provider, me.tier)
+        wlabel, mlabel = self.budgets._row(wpid)["label"], self.budgets._row(mpid)["label"]
+        worker_text = (f"The assistant runs on {wlabel} (tier {wtier}). A tier change keeps its conversation, so it can only "
                        "move between tiers of that same provider, never to another runtime.")
-        strong = me.tier.split("/")[0] == "opus"
-        cost_text = (f"each of your turns spends the owner's usage on {mlabel} ({me.tier}"
+        strong = mtier.split("/")[0] == "opus" or "pro" in mtier
+        cost_text = (f"each of your turns spends the owner's usage on {mlabel} ({mtier}"
                      + (", a strong model)" if strong else ", a cheaper model, but still the owner's usage)"))
+        run_ins = ((run or {}).get("reviewer_instructions") or "").strip()
+        run_ins_text = f"\n\n## Special instructions from the owner for THIS wakeup\n\nThe assistant doesn't see these. Prioritize them for this run.\n\n{run_ins}" if run_ins else ""
         return Template(_strip_comment((PROMPTS / "reviewer.md").read_text())).safe_substitute(
-            mode=cfg.mode.capitalize(), mode_text=MODE_TEXT.get(cfg.mode, ""), tier_text=tier_text,
-            worker_text=worker_text, cost_text=cost_text, stop_text=STOP_TEXT[bool(self.settings.get("USE_WHOLE_BUDGET"))],
-            share=f"{cfg.budget_share:.0%}", timezone=str(self.budgets.tz())) + self._owner_text() + self.ext_prompt("reviewer")
+            mode=mode.capitalize(), mode_text=MODE_TEXT.get(mode, ""), tier_text=tier_text,
+            worker_text=worker_text, cost_text=cost_text, stop_text=STOP_TEXT[self._use_whole_budget(run)],
+            share=f"{cfg.budget_share:.0%}", timezone=str(self.budgets.tz())) + self._owner_text() + run_ins_text + self.ext_prompt("reviewer")
 
     def _orientation(self, run: dict) -> str:
         """The first turn of a new conversation: read the workspace, then keep a ranked list of next tasks.
@@ -139,7 +158,7 @@ class Reviewer:
 
         cfg = self.budgets.reviewer_config()
         scope = "wakeup" if cfg.continuity == "wakeup" else "day"
-        use_it = bool(self.settings.get("USE_WHOLE_BUDGET"))
+        use_it = self._use_whole_budget(run)
         stop_rule = ("use the whole budget (use it or lose it): finishing the planned work isn't a reason to stop; the default answer to "
                      "an early end is no, with the next concrete task." if use_it else
                      "the budget is planned: stopping early with `IDLE:` is fine when nothing worthwhile is left.")
@@ -175,6 +194,8 @@ class Reviewer:
             parts.append("Planned wakeups:\n" + "\n".join(f"- {w['at'][:16].replace('T', ' ')} UTC, {w['budget']:g} pts: {w['reason']}" for w in planned))
         parts.append(f"This run: #{run['id']}, {run['kind']} ({run['why']}{': ' + run['why_detail'] if run.get('why_detail') else ''}), "
                      f"budget {run['budget'] or 0:g} pts.")
+        if run.get("goal"):
+            parts.append(f"Owner's wakeup goal for this run:\n{run['goal']}")
         return "\n\n".join(parts)
 
     def _owner_news(self, key: str, first: bool) -> str:
@@ -218,15 +239,16 @@ class Reviewer:
                 return None, None
             if kind != "end" and self._out_of_budget(run):
                 return None, None
-            cfg = self.budgets.reviewer_config()
-            pid = cfg.provider if cfg.provider in self.budgets.provider_ids() else run["provider"]
-            spec = self.budgets.runtime_spec(pid, cfg.tier)
+            pid, rev_tier = self._rev_provider_tier(run)
+            spec = self.budgets.runtime_spec(pid, rev_tier)
             key = self._session_key(run) + ("" if spec["runtime"] == "claude-code" else f":{spec['runtime']}")
+            if run.get("reviewer_instructions") or run.get("reviewer_provider") or run.get("reviewer_tier"):
+                key = f"reviewer_session:run:{run['id']}:{spec['runtime']}"
             row = self.db.q1("SELECT value FROM kv WHERE key=?", (key,))
             resume = json.loads(row["value"]) if row else None
             first = f"{self._orientation(run)}\n\n" if resume is None else ""  # a new conversation orients itself first
             news = self._owner_news(key, resume is None)
-            payload = {"run_id": run_id, "prompt": f"{first}{self._header(run)}\n\n{news}{prompt}", "system_append": self._system(), "runtime": spec["runtime"],
+            payload = {"run_id": run_id, "prompt": f"{first}{self._header(run)}\n\n{news}{prompt}", "system_append": self._system(run), "runtime": spec["runtime"],
                        "model": spec["model"], "effort": spec["effort"], "resume_session": resume, "env": self.budgets.provider_env(pid)}
             try:
                 out = await self.runner.consult(payload)
@@ -261,9 +283,7 @@ class Reviewer:
         """Add one turn's cost to the run's reviewer row in the ledger (the runtime's own
         total for the turn, else the messages priced at API rates). Claude Code's total is the
         whole day's conversation so far, so only what this turn added counts."""
-        pid = self.budgets.reviewer_config().provider
-        if pid not in self.budgets.provider_ids():
-            pid = run["provider"]
+        pid, _ = self._rev_provider_tier(run)
         cost = out.get("cost_usd")
         if cost is not None and runtime == "claude-code":
             cost = self.budgets.turn_cost(out.get("session_id"), float(cost), resumed=resumed)

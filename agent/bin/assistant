@@ -397,6 +397,7 @@ def main() -> None:
     wka = wks.add_parser("at")
     wka.add_argument("time")
     wka.add_argument("--budget", "-b", type=float, required=True)
+    wka.add_argument("--provider", help="provider id (default: worker role's provider)")
     wka.add_argument("--tier")
     wka.add_argument("--reason", "-r", required=True)
     wka.add_argument("--note", metavar="FILE", help="a note to yourself that opens that wakeup's brief ('-' reads stdin)")
@@ -680,8 +681,8 @@ def main() -> None:
     elif a.cmd == "wake":
         if a.wcmd == "at":
             note = read_arg_file(a.note) if a.note else None
-            r = call("POST", "/wake", {"at": a.time, "budget": a.budget, "tier": a.tier, "reason": a.reason, "note": note})
-            print(f"planned wakeup #{r['id']}: {r['at']} UTC, {r['budget']:g} pts, {r['tier']}" + (" (with your note)" if r.get("note") else ""))
+            r = call("POST", "/wake", {"at": a.time, "budget": a.budget, "provider": a.provider, "tier": a.tier, "reason": a.reason, "note": note})
+            print(f"planned wakeup #{r['id']}: {r['at']} UTC, {r['budget']:g} pts, {r['provider']} · {r['tier']}" + (" (with your note)" if r.get("note") else ""))
         elif a.wcmd == "note":
             r = call("PATCH", f"/wake/{a.id}", {"note": read_arg_file(a.file)})
             print(f"wakeup #{a.id}: " + ("note saved" if r.get("note") else "note cleared"))

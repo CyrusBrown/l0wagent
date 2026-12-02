@@ -231,3 +231,29 @@ def test_history_builders_send_files_to_each_api():
     assert [b["type"] for b in a] == ["text", "image", "document", "text"] and "abc" in a[0]["text"]
     o = OpenAICompatClient.history("S", [row])[1]["content"]
     assert [p["type"] for p in o] == ["text", "image_url", "text", "text"] and "can't read" in o[2]["text"]
+
+
+def test_messages_sent_while_the_chat_replies_wait_in_a_queue(c):
+    chat = ok(c.post("/api/chats", json={"message": "fake:slow first"}), 201)
+    assert ok(c.get(f"/api/chats/{chat['id']}"))["busy"]
+    q1 = ok(c.post(f"/api/chats/{chat['id']}/messages", json={"body": "second", "idempotency_key": "k-q-1"}), 201)
+    q2 = ok(c.post(f"/api/chats/{chat['id']}/messages", json={"body": "never mind"}), 201)
+    assert q1["data"]["queued"] and q2["data"]["queued"]
+    ok(c.delete(f"/api/chats/{chat['id']}/messages/{q2['id']}"))
+    msgs = settled(c, chat["id"])
+    # The queued message went after the first reply, as its own turn, and got its own reply.
+    assert [(m["role"], m["body"]) for m in msgs] == [("owner", "fake:slow first"), ("assistant", "You said: fake:slow first"),
+                                                      ("owner", "second"), ("assistant", "You said: second")]
+    assert not msgs[2]["data"].get("queued")
+    assert ok(c.post(f"/api/chats/{chat['id']}/messages", json={"body": "second", "idempotency_key": "k-q-1"}), 201)["id"] == msgs[2]["id"]
+    assert c.delete(f"/api/chats/{chat['id']}/messages/{msgs[2]['id']}").status_code == 409
+
+
+def test_stop_ends_the_reply_and_sends_what_was_queued(c):
+    chat = ok(c.post("/api/chats", json={"message": "fake:slow first"}), 201)
+    ok(c.post(f"/api/chats/{chat['id']}/messages", json={"body": "queued one"}), 201)
+    ok(c.post(f"/api/chats/{chat['id']}/stop"))
+    end = time.time() + 10  # Stop clears busy at once; the queued turn starts when the cancelled one ends
+    while (bodies := [m["body"] for m in settled(c, chat["id"])])[-1] != "You said: queued one" and time.time() < end:
+        time.sleep(0.05)
+    assert "Stopped." in bodies and bodies[-2:] == ["queued one", "You said: queued one"]

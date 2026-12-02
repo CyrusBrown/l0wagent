@@ -228,4 +228,59 @@ class OpenCode(ClaudeCode):
         return p
 
 
-ADAPTERS: dict[str, RuntimeAdapter] = {"claude-code": ClaudeCode(), "opencode": OpenCode()}
+class GeminiCli(ClaudeCode):
+    """`gemini --output-format stream-json`: init, message, tool_use, tool_result, error, and
+    result (with stats.input_tokens / output_tokens / cached), one JSON object per line."""
+
+    name = "gemini-cli"
+    label = "Gemini CLI"
+    capabilities = Capabilities(hooks=True, resume=True, effort=False, subagents=False)
+
+    def parse(self, ev: dict) -> Parsed:
+        t = ev.get("type")
+        if t in ("runner", "raw"):
+            return super().parse(ev)
+        p = Parsed()
+        if ev.get("session_id"):
+            p.session_id = ev["session_id"]
+        if t == "init":
+            p.model = ev.get("model")
+            p.items.append(Item("model", f"Model {ev.get('model')}", False, {"model": ev.get("model"), "session_id": p.session_id}))
+        elif t == "message":
+            if ev.get("role") == "assistant" and (ev.get("content") or "").strip():
+                p.items.append(Item("text", _clip(ev["content"], RESULT_MAX)))
+        elif t == "tool_use":
+            name = ev.get("tool_name") or ev.get("name") or "tool"
+            inp = ev.get("parameters") or ev.get("input") or {}
+            p.items.append(Item("tool", _tool_summary(name, inp), False,
+                                {"id": ev.get("tool_id") or ev.get("id"), "name": name,
+                                 "input": {k: _clip(v, 2000) if isinstance(v, str) else v for k, v in inp.items()}}))
+        elif t == "tool_result":
+            p.tool_results.append((ev.get("tool_id") or "", _clip(ev.get("output") or "", 2000), ev.get("status") == "error"))
+        elif t == "error":
+            msg = ev.get("message") or "error"
+            p.items.append(Item("error", f"Gemini CLI: {explain_error(_clip(msg, 300))}", True, {"raw": _clip(msg, RESULT_MAX), "session_end": "error"}))
+        elif t == "result":
+            ok = ev.get("status") != "error" and not ev.get("is_error")
+            stats = ev.get("stats") or {}
+            usage = {
+                "input_tokens": int(stats.get("input_tokens") or 0),
+                "output_tokens": int(stats.get("output_tokens") or 0),
+                "cache_read_input_tokens": int(stats.get("cached") or 0),
+            }
+            if usage["input_tokens"] or usage["output_tokens"] or usage["cache_read_input_tokens"]:
+                p.usage = (ev.get("session_id") or "gemini-result", ev.get("model") or "gemini-2.5-pro", usage)
+            text = ev.get("result") or ev.get("status") or ""
+            p.result = {"ok": ok, "text": _keep_lines(text, RESULT_MAX), "turns": stats.get("tool_calls"), "cost_usd": None,
+                        "subtype": ev.get("status"), "usage": usage}
+            if ok:
+                p.items.append(Item("control", f"Session finished: {_clip(text, 200)}", True, {"turns": stats.get("tool_calls"), "usage": usage}))
+            else:
+                readable = explain_error(text, ev.get("status"))
+                p.result["text"] = readable
+                p.items.append(Item("error", f"Session ended with an error: {_clip(readable, 200)}", True,
+                                    {"turns": stats.get("tool_calls"), "usage": usage, "raw": _clip(text, RESULT_MAX), "session_end": "result"}))
+        return p
+
+
+ADAPTERS: dict[str, RuntimeAdapter] = {"claude-code": ClaudeCode(), "opencode": OpenCode(), "gemini-cli": GeminiCli()}

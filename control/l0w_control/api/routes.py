@@ -486,6 +486,24 @@ def claude_login_code(req: s.ClaudeLoginCode, be: Be) -> s.ClaudeLoginResult:
     return be.claude_login_code(req)
 
 
+@api.post("/providers/google-ai-pro", tags=["budgets"])
+def add_google_provider(be: Be) -> s.ProviderInfo:
+    """Enable the Google AI Pro subscription provider (authenticated via Gemini CLI OAuth)."""
+    return be.add_google_provider()
+
+
+@api.post("/providers/google-ai-pro/login", tags=["budgets"])
+def google_login_start(be: Be) -> s.ClaudeLoginStart:
+    """Start logging the assistant's computer in to a Google AI Pro subscription via Gemini CLI OAuth."""
+    return be.google_login_start()
+
+
+@api.post("/providers/google-ai-pro/login/code", tags=["budgets"])
+def google_login_code(req: s.ClaudeLoginCode, be: Be) -> s.ClaudeLoginResult:
+    """Finish the Google AI Pro login with the authorization code."""
+    return be.google_login_code(req)
+
+
 @api.get("/providers/{provider}/catalog", tags=["budgets"])
 def provider_catalog(provider: str, be: Be, refresh: bool = False) -> list[s.ProviderModel]:
     """opencode providers: every model the catalog offers (with tool use), prices, and which are enabled."""
@@ -620,6 +638,12 @@ def chat_messages(chat_id: int, be: Be) -> list[s.ChatMessage]:
 @api.post("/chats/{chat_id}/messages", tags=["chats"], status_code=201)
 def send_chat_message(chat_id: int, req: s.ChatMessageCreate, be: Be) -> s.ChatMessage:
     return be.send_chat_message(chat_id, req)
+
+
+@api.delete("/chats/{chat_id}/messages/{message_id}", tags=["chats"])
+def unqueue_chat_message(chat_id: int, message_id: int, be: Be) -> s.Chat:
+    """Take back a message queued while the chat was replying, before it's sent."""
+    return be.unqueue_chat_message(chat_id, message_id)
 
 
 @api.post("/chats/{chat_id}/stop", tags=["chats"])

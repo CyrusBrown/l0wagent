@@ -25,7 +25,7 @@ from .. import __version__, network
 from .. import pause as pausing
 from ..api import schemas as s
 from ..auth import Auth, iso, parse, utcnow
-from ..budgets import LEVELS, OPENCODE_GO, RUNTIME, SUBSCRIPTION, TIERS, Budgets
+from ..budgets import GOOGLE_AI_PRO, LEVELS, OPENCODE_GO, RUNTIME, SUBSCRIPTION, TIERS, Budgets
 from ..chat import Chats
 from ..config import Env, Settings, advanced_view
 from ..connector import Connector
@@ -873,6 +873,9 @@ class SqliteBackend(Backend):
     def send_chat_message(self, chat_id: int, req: s.ChatMessageCreate) -> s.ChatMessage:
         return self.chats_.send(chat_id, req)
 
+    def unqueue_chat_message(self, chat_id: int, message_id: int) -> s.Chat:
+        return self.chats_.unqueue(chat_id, message_id)
+
     def stop_chat(self, chat_id: int) -> s.Chat:
         return self.chats_.stop(chat_id)
 
@@ -1060,6 +1063,47 @@ class SqliteBackend(Backend):
             return s.ClaudeLoginResult(ok=True, message="The assistant is logged in to Claude.")
         return s.ClaudeLoginResult(ok=False, message="The code didn't work. Start again and paste the newest code. " + (r.get("output") or "")[-300:])
 
+    # ── logging the agent in to Google AI Pro (Gemini CLI OAuth) ───────────
+    def add_google_provider(self) -> s.ProviderInfo:
+        self.budgets.add_google_ai_pro()
+        self._budget_changed()
+        return self._provider_info(GOOGLE_AI_PRO)
+
+    def google_login_start(self) -> s.ClaudeLoginStart:
+        if self.runs_mgr.active_run_id() is not None:
+            raise Conflict("busy", "A run is in progress; log in once it's done.")
+
+        async def start() -> dict:
+            await self.egress.acquire("google-login", 900, "logging the agent in to Google AI Pro")
+            try:
+                return await self.runner.gemini_login_start()
+            except RunnerError:
+                await self.egress.release("google-login", "login failed to start")
+                raise
+
+        try:
+            r = self._await(start())
+        except RunnerError as e:
+            raise Conflict("login_failed", f"The assistant's computer couldn't start the Google login: {e}") from e
+        return s.ClaudeLoginStart(url=r["url"])
+
+    def google_login_code(self, req: s.ClaudeLoginCode) -> s.ClaudeLoginResult:
+        async def finish() -> dict:
+            try:
+                return await self.runner.gemini_login_code(req.code)
+            finally:
+                await self.egress.release("google-login", "login finished")
+
+        try:
+            r = self._await(finish(), timeout=150)
+        except RunnerError as e:
+            return s.ClaudeLoginResult(ok=False, message=f"The login didn't finish: {e}")
+        if r.get("ok"):
+            self.budgets.add_google_ai_pro()
+            self._budget_changed()
+            return s.ClaudeLoginResult(ok=True, message="The assistant is logged in to Google AI Pro.")
+        return s.ClaudeLoginResult(ok=False, message="The code didn't work. Start again and paste the newest code. " + (r.get("output") or "")[-300:])
+
     # ── notifications ──────────────────────────────────────────────────────
     def push_key(self) -> s.PushKey:
         return s.PushKey(public_key=self.notifier.public_key())
@@ -1178,6 +1222,11 @@ class SqliteBackend(Backend):
             status = (f"Signed out: {self.usage.login_problem} Sign in again." if self.usage.login_problem
                       else f"Weekly usage {u.seven_day_pct:.0f}% (read {u.source})" if u and u.seven_day_pct is not None
                       else f"Usage unknown: {(u and u.error) or 'not read yet'}. The agent logs in to Claude on its own computer (see System).")
+        elif r["kind"] == GOOGLE_AI_PRO:
+            source = "ledger"
+            creds = (self.env.agent_home / ".gemini" / "oauth_creds.json").exists()
+            status = ("Signed in via Google OAuth (Gemini CLI); usage tracked in the ledger at list rates."
+                      if creds else "Not signed in to Google yet. Sign in with Google OAuth to run sessions on Google AI Pro.")
         elif r["kind"] == OPENCODE_GO:
             source = "ledger"
             status = ("Key saved (write-only); runs on opencode, each step's cost reported by opencode. Go's own limits apply too."
@@ -1187,7 +1236,7 @@ class SqliteBackend(Backend):
             status = "API key saved (write-only); usage priced from the runtime's reported cost" if r["credential_enc"] else "No API key saved"
         models = self._models(pid)
         return s.ProviderInfo(id=r["id"], kind=r["kind"], label=r["label"], enabled=bool(r["enabled"]), status=status, usage_source=source,
-                              has_credential=bool(r["credential_enc"]) or r["kind"] == SUBSCRIPTION, runtime=RUNTIME.get(r["kind"], "claude-code"),
+                              has_credential=bool(r["credential_enc"]) or r["kind"] in (SUBSCRIPTION, GOOGLE_AI_PRO), runtime=RUNTIME.get(r["kind"], "claude-code"),
                               models=models)
 
     def _models(self, pid: str) -> list[s.ProviderModel] | None:
@@ -1326,7 +1375,7 @@ class SqliteBackend(Backend):
 
     def create_wakeup(self, req: s.WakeupCreate) -> s.Wakeup:
         pid = req.provider or self.budgets.role("worker").provider
-        return self.scheduler.plan(pid, req.at, req.budget, req.tier, req.reason or "Added by you", by="owner")
+        return self.scheduler.plan(pid, req.at, req.budget, req.tier, req.reason or "Added by you", by="owner", note=req.note)
 
     def patch_wakeup(self, wakeup_id: int, req: s.WakeupPatch) -> s.Wakeup:
         return self.scheduler.owner_edit(wakeup_id, req)
@@ -1356,7 +1405,8 @@ class SqliteBackend(Backend):
     async def _system(self) -> s.SystemStatus:
         try:
             h = await self.runner.health()
-            runner = s.RunnerHealth(reachable=True, busy=h.get("busy"), runtime_version=h.get("runtime_version"), logged_in=h.get("logged_in"))
+            runner = s.RunnerHealth(reachable=True, busy=h.get("busy"), runtime_version=h.get("runtime_version"), logged_in=h.get("logged_in"),
+                                    gemini_logged_in=h.get("gemini_logged_in"), gemini_version=h.get("gemini_version"))
         except RunnerSettingUp as e:
             runner = s.RunnerHealth(reachable=False, setting_up=True, setting_up_since=parse(e.since), error=str(e))
         except RunnerError as e:

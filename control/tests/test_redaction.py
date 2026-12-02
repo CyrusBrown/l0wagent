@@ -89,7 +89,7 @@ NOT_TEXT = {
     "questions": {"kind", "status", "scale_labels_json"}, "rate_limit_events": {"limit_type", "status"},
     "reviewer_messages": {"sender", "kind"}, "routines": {"builtin", "extension", "schedule_json", "provider", "tier", "status", "created_by"},
     "run_sessions": {"runtime", "session_id", "model", "effort", "log_path", "runner_session", "state"},
-    "runs": {"kind", "why", "provider", "tier", "status", "end_reason", "workspace_head", "bucket", "reviewer_mode", "switch_tier", "level"},
+    "runs": {"kind", "why", "provider", "tier", "status", "end_reason", "workspace_head", "bucket", "reviewer_mode", "switch_tier", "level", "reviewer_provider", "reviewer_tier"},
     "secret_reads": {"how"}, "security_alerts": {"session_id", "status"},
     "shelf_items": {"volume", "path", "mode", "added_by", "last_sha256"}, "suggestions": {"kind", "target_kind", "status"},
     "tasks": {"status"}, "threads": {"type", "status", "created_by"}, "usage_ledger": {"provider", "who", "bucket"},

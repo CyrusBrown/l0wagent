@@ -189,4 +189,8 @@ equal share of the points nobody has planned yet, and control starts paced wakeu
 planned wakeup) until the window's share is spent. `assistant budget` shows the share. You don't need to plan wakeups just to use the
 week: plan your own only for work that needs a particular time (they keep their points). A paced wakeup is use it or lose it like any
 other; if you end one with an agreed `IDLE:`, pacing waits an hour before the next."""),
+    ("2026-12-02", "Wakeups on other providers, and the owner's goal", """\
+`assistant wake at` takes `--provider` (default: the worker role's provider), so a planned wakeup can run on any provider the
+owner has on, including Google AI Pro (Gemini CLI); its output shows the provider and tier. When the owner wakes you with Wake now,
+they may give a goal for that wakeup: it opens your brief under "Wakeup goal from the owner"."""),
 ]

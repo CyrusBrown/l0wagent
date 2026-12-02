@@ -4,11 +4,12 @@ import { slotItems } from '../ext/registry'
 import { useExtensions } from '../ext/useExtensions'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
 import type { S } from '../api/client'
-import { problem, useAddRunBudget, useJobs, useProjects, useRun, useRuns, useStartRun, useStopRun, useTimeline } from '../api/queries'
+import { problem, useAddRunBudget, useJobs, useProjects, useRun, useRuns, useStopRun, useTimeline } from '../api/queries'
 import { useTimeFormat } from '../app/timeFormat'
 import { ago, clock, clockSeconds, duration, pts, stamp, until } from '../components/format'
 import { Select } from '../components/Select'
 import { CodeBox } from '../components/CopyCode'
+import { WakeNowDialog } from '../components/WakeNowDialog'
 
 // Runs and one run, ported from the mockup's RUNS LIST and RUN screens. A run opens as its
 // summary; the status timeline card opens the full (detailed) timeline, with "← Back to summary".
@@ -36,18 +37,18 @@ export function Runs() {
   const jobs = useJobs()
   const projects = useProjects()
   const nav = useNavigate()
-  const start = useStartRun()
+  const [wakeOpen, setWakeOpen] = useState(false)
   const shown = (runs.data ?? []).filter(FILTERS[filter][1])
   return (
     <div className="page runs-page">
       <div className="page-head">
         <h1 className="runs-title">Runs</h1>
-        <button className="btn primary" disabled={start.isPending} title="Start a run now (manual wakeup)"
-          onClick={() => start.mutate({ reason: 'manual' }, { onSuccess: (r) => nav(`/runs/${r.id}`) })}>
-          {start.isPending ? 'Waking…' : 'Wake now'}
+        <button className="btn primary" title="Configure and start a run now (manual wakeup)"
+          onClick={() => setWakeOpen(true)}>
+          Wake now
         </button>
       </div>
-      {start.error && <div className="error" role="alert">{problem(start.error)}</div>}
+      <WakeNowDialog open={wakeOpen} onClose={() => setWakeOpen(false)} />
       <div className="tabs">
         <button className={tab === 'runs' ? 'on' : ''} onClick={() => setParams({})}>Runs</button>
         <button className={tab === 'jobs' ? 'on' : ''} onClick={() => setParams({ tab: 'jobs' })}>Long jobs · {jobs.data?.length ?? 0}</button>
@@ -205,6 +206,7 @@ function Summary({ d, open }: { d: S['RunDetail']; open: () => void }) {
         <div className="row-start label">{live && <span className="dot working" />}{live ? 'Now' : STATUS[r.status][0]}</div>
         <div className="headline">{live ? (r.now ?? 'Starting…') : (r.about ?? whyLabel(r))}</div>
         {live && r.about && <div className="para">{r.about}</div>}
+        {r.goal && <div className="para" style={{ whiteSpace: 'pre-wrap' }}><span className="sub">Goal: </span>{r.goal}</div>}
         {!live && r.ending && <div className={`para run-ending ${r.status === 'failed' ? 'bad' : ''}`} role={r.status === 'failed' ? 'alert' : undefined}>{r.ending}</div>}
       </div>
       <div className="run-grid">

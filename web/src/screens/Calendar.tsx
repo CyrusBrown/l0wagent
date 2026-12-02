@@ -6,10 +6,11 @@ import { clockIn } from '../components/format'
 import { Select } from '../components/Select'
 import { useIsPhone } from '../components/useIsPhone'
 import { DatePicker, TimePicker } from '../components/DateTimePicker'
-import { Switch } from '../components/settings'
+import { ModelPicker, Switch } from '../components/settings'
+import { tierLabel } from '../components/models'
 import { useEscape } from '../components/useEscape'
 import {
-  problem, useCalendar, useCancelWakeup, useCreateRoutine, useCreateWakeup, useDeleteRoutine, usePatchRoutine, usePatchWakeup, useRoutines,
+  problem, useBudget, useCalendar, useCancelWakeup, useCreateRoutine, useCreateWakeup, useDeleteRoutine, usePatchRoutine, usePatchWakeup, useProviders, useRoutines,
 } from '../api/queries'
 
 // The week grid from the mockup: 28 px an hour, protected hours hatched, wakeups colored by
@@ -85,8 +86,8 @@ export function Calendar() {
         {phone ? <Agenda c={c} days={days} today={today} onOpen={setOpen} /> : <Week c={c} days={days} today={today} onOpen={setOpen} />}
         <Side c={c} />
       </div>
-      {open === 'new' && <WakeupEditor tz={tz} tiers={c.budget.limits.tiers} onClose={() => setOpen(null)} />}
-      {selected && <WakeupEditor tz={tz} w={selected} tiers={c.budget.limits.tiers} onClose={() => setOpen(null)} />}
+      {open === 'new' && <WakeupEditor tz={tz} defaultProvider={c.budget.provider} tiers={c.budget.limits.tiers} onClose={() => setOpen(null)} />}
+      {selected && <WakeupEditor tz={tz} w={selected} defaultProvider={c.budget.provider} tiers={c.budget.limits.tiers} onClose={() => setOpen(null)} />}
     </div>
   )
 }
@@ -228,9 +229,11 @@ function Agenda({ c, days, today, onOpen }: { c: S['Calendar']; days: Day[]; tod
 function Side({ c }: { c: S['Calendar'] }) {
   const b = c.budget
   const tz = c.timezone
+  const providers = useProviders()
   const scheduled = c.wakeups.filter((w) => w.status === 'planned').slice(0, 6)
   const you = b.used_by_owner + b.used_by_chat
   const total = Math.max(1, you + b.used_by_assistant)
+  const multiProv = (providers.data?.filter((p) => p.enabled).length ?? 0) > 1
   return (
     <div className="cal-side">
       <div className="stack" style={{ gap: 8 }}>
@@ -242,13 +245,18 @@ function Side({ c }: { c: S['Calendar'] }) {
       <div className="stack" style={{ gap: 8 }}>
         <div className="side-label">Scheduled</div>
         {!scheduled.length && <div className="sub" style={{ fontSize: 13 }}>Nothing planned{b.limits.fallback ? '; control adds a fallback wakeup if nothing is planned for two nights' : ''}.</div>}
-        {scheduled.map((w) => (
-          <div key={w.id} className="cal-sched">
-            <div className="row-between" style={{ font: '500 13px var(--sans)' }}><span>{when(w.at, tz)}</span><span className="sub">{w.budget} pts</span></div>
-            <span className="sub" style={{ fontSize: 12.5, lineHeight: 1.4 }}>{w.reason}</span>
-            <span className="mono" style={{ fontSize: 11.5, color: 'var(--faint2)' }}>{tierText(w.tier)}</span>
-          </div>
-        ))}
+        {scheduled.map((w) => {
+          const prov = providers.data?.find((p) => p.id === w.provider)
+          return (
+            <div key={w.id} className="cal-sched">
+              <div className="row-between" style={{ font: '500 13px var(--sans)' }}><span>{when(w.at, tz)}</span><span className="sub">{w.budget} pts</span></div>
+              <span className="sub" style={{ fontSize: 12.5, lineHeight: 1.4 }}>{w.reason}</span>
+              <span className="mono" style={{ fontSize: 11.5, color: 'var(--faint2)' }}>
+                {multiProv && prov ? `${prov.label} · ` : ''}{tierLabel(w.tier, prov)}
+              </span>
+            </div>
+          )
+        })}
       </div>
       <div className="stack" style={{ gap: 8 }}>
         <div className="side-label">You vs. the assistant</div>
@@ -312,9 +320,11 @@ function Routines() {
   )
 }
 
-function WakeupEditor({ w, tz, tiers, onClose }: { w?: S['Wakeup']; tz: string; tiers: string[]; onClose: () => void }) {
+function WakeupEditor({ w, tz, defaultProvider, tiers, onClose }: { w?: S['Wakeup']; tz: string; defaultProvider: string; tiers: string[]; onClose: () => void }) {
   useEscape(true, onClose)
   const { hour12 } = useTimeFormat()
+  const providers = useProviders()
+  const budgetOverview = useBudget()
   const opener = useRef<HTMLElement | null>(null)
   const box = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -343,19 +353,23 @@ function WakeupEditor({ w, tz, tiers, onClose }: { w?: S['Wakeup']; tz: string; 
   const [date, setDate] = useState(local.date)
   const [time, setTime] = useState(`${String(local.hour).padStart(2, '0')}:${String(local.minute).padStart(2, '0')}`)
   const [budget, setBudget] = useState(w?.budget ?? 10)
+  const [provider, setProvider] = useState(w?.provider ?? defaultProvider)
   const [tier, setTier] = useState(w?.tier ?? tiers[0] ?? 'sonnet/medium')
   const [reason, setReason] = useState(w?.reason ?? '')
+  const [note, setNote] = useState(w?.note ?? '')
   const [err, setErr] = useState<string | null>(null)
   const create = useCreateWakeup()
   const patch = usePatchWakeup()
   const cancel = useCancelWakeup()
   const editable = !w || w.status === 'planned'
+  const provBudget = budgetOverview.data?.providers.find((p) => p.provider === provider)
+  const provList = providers.data ?? []
   const save = () => {
     const [h, m] = time.split(':').map(Number)
     const at = zonedToUtc(date, h * 60 + m, tz).toISOString()
     const done = { onSuccess: onClose, onError: (x: unknown) => setErr(problem(x)) }
-    if (w) patch.mutate({ id: w.id, at, budget, tier, reason }, done)
-    else create.mutate({ at, budget, tier, reason: reason || 'Added by you' }, done)
+    if (w) patch.mutate({ id: w.id, at, budget, provider, tier, reason, note: note.trim() || null }, done)
+    else create.mutate({ at, budget, provider, tier, reason: reason || 'Added by you', note: note.trim() || null }, done)
   }
   return (
     <>
@@ -367,17 +381,35 @@ function WakeupEditor({ w, tz, tiers, onClose }: { w?: S['Wakeup']; tz: string; 
           <DatePicker label="Date" value={date} onChange={setDate} disabled={!editable} className="dtp-grow" />
           <TimePicker label="Time" value={time} onChange={setTime} disabled={!editable} className="dtp-grow" hour12={hour12} />
         </div>
-        <div style={{ display: 'flex', gap: 6 }}>
-          <label className="stack" style={{ gap: 3, flex: 1 }}><span className="sub" style={{ fontSize: 12 }}>Budget (pts)</span><input className="input" type="number" min={1} value={budget} onChange={(e) => setBudget(Number(e.target.value))} disabled={!editable} /></label>
-          <label className="stack" style={{ gap: 3, flex: 1 }}><span className="sub" style={{ fontSize: 12 }}>Tier</span>
+        <div className="stack" style={{ gap: 4 }}>
+          <span className="sub" style={{ fontSize: 12 }}>Model & provider</span>
+          {provList.length > 0 ? (
+            <ModelPicker label="Wakeup model" providers={provList} provider={provider} tier={tier} disabled={!editable}
+              onChange={(p, t) => { setProvider(p); setTier(t) }} />
+          ) : (
             <Select variant="input" value={tier} label="Tier" disabled={!editable}
               options={Array.from(new Set([tier, ...tiers])).map((t) => ({ value: t, label: t }))}
-              onChange={setTier} /></label>
+              onChange={setTier} />
+          )}
+          {provBudget && (
+            <span className="sub" style={{ fontSize: 12 }}>
+              {Math.round(provBudget.left)} of {Math.round(provBudget.allowance)} pts left this {provBudget.period ?? 'week'}
+            </span>
+          )}
         </div>
+        <label className="stack" style={{ gap: 3 }}>
+          <span className="sub" style={{ fontSize: 12 }}>Budget (pts)</span>
+          <input className="input" type="number" min={1} value={budget} onChange={(e) => setBudget(Number(e.target.value))} disabled={!editable} />
+        </label>
         <input className="input" placeholder="Reason" value={reason} onChange={(e) => setReason(e.target.value)} disabled={!editable} />
-        {w?.note && (
+        {editable ? (
+          <label className="stack" style={{ gap: 3 }}>
+            <span className="sub" style={{ fontSize: 12 }}>Wakeup note / instructions (optional)</span>
+            <textarea className="textarea" rows={2} placeholder="Opens this wakeup's brief" value={note} onChange={(e) => setNote(e.target.value)} />
+          </label>
+        ) : w?.note && (
           <div className="stack" style={{ gap: 3 }}>
-            <span className="sub" style={{ fontSize: 12 }}>The assistant's note for this wakeup</span>
+            <span className="sub" style={{ fontSize: 12 }}>Note for this wakeup</span>
             <div className="sub" style={{ fontSize: 12.5, lineHeight: 1.45, whiteSpace: 'pre-wrap', maxHeight: 160, overflow: 'auto', background: 'var(--side)', borderRadius: 8, padding: '8px 10px' }}>{w.note}</div>
           </div>
         )}

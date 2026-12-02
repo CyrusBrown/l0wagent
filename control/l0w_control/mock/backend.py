@@ -490,8 +490,9 @@ class MockBackend(Backend):
             raise Conflict("already_running", "A run is in progress.")
         rid = max(self.w.runs) + 1
         r = s.Run(id=rid, kind="wakeup", why="manual", why_detail=req.reason, about=None, now="Reading the wakeup brief",
-                  provider="claude-subscription", tier=req.tier or "sonnet/medium", budget=req.budget or 5, used=0,
-                  deadline=_now() + timedelta(minutes=45), status="running", started_at=_now(), ended_at=None, projects=[])
+                  provider=req.provider or "claude-subscription", tier=req.tier or "sonnet/medium", budget=req.budget or 5, used=0,
+                  deadline=_now() + timedelta(minutes=req.max_minutes or 45), status="running", started_at=_now(), ended_at=None, projects=[],
+                  reviewer_mode=req.reviewer_mode or "monitor", goal=req.goal)
         self.w.runs[rid] = r
         self._changed("run", rid, r)
         return r
@@ -883,6 +884,24 @@ class MockBackend(Backend):
     def claude_login_code(self, req: s.ClaudeLoginCode) -> s.ClaudeLoginResult:
         return s.ClaudeLoginResult(ok=req.code == "good-code", message="The assistant is logged in to Claude." if req.code == "good-code" else "The code didn't work.")
 
+    def add_google_provider(self) -> s.ProviderInfo:
+        from ..catalog import GEMINI_CATALOG
+        models = [s.ProviderModel(id=m["id"], name=m["name"], input=m["input"], output=m["output"], variants=m["variants"], enabled=True) for m in GEMINI_CATALOG[:3]]
+        info = s.ProviderInfo(id="google-ai-pro", kind="google-ai-pro", label="Google AI Pro", enabled=True,
+                              status="Signed in via Google OAuth (Gemini CLI); usage tracked in the ledger at list rates.",
+                              usage_source="ledger", has_credential=True, runtime="gemini-cli", models=models)
+        self.w.providers["google-ai-pro"] = info
+        return info
+
+    def google_login_start(self) -> s.ClaudeLoginStart:
+        return s.ClaudeLoginStart(url="https://accounts.google.com/o/oauth2/v2/auth?client_id=mock")
+
+    def google_login_code(self, req: s.ClaudeLoginCode) -> s.ClaudeLoginResult:
+        ok = req.code == "good-code"
+        if ok:
+            self.add_google_provider()
+        return s.ClaudeLoginResult(ok=ok, message="The assistant is logged in to Google AI Pro." if ok else "The code didn't work.")
+
     def push_key(self) -> s.PushKey:
         return s.PushKey(public_key="BMock-public-key-for-the-ui")
 
@@ -1111,8 +1130,8 @@ class MockBackend(Backend):
 
     def create_wakeup(self, req: s.WakeupCreate) -> s.Wakeup:
         wid = max(self.w.wakeups, default=0) + 1
-        w = s.Wakeup(id=wid, provider="claude-subscription", at=req.at, budget=req.budget, tier=req.tier or "sonnet/medium", reason=req.reason, kind="owner",
-                     created_by="owner", routine_id=None, status="planned", status_reason=None, run_id=None, used=None)
+        w = s.Wakeup(id=wid, provider=req.provider or "claude-subscription", at=req.at, budget=req.budget, tier=req.tier or "sonnet/medium", reason=req.reason, kind="owner",
+                     created_by="owner", routine_id=None, status="planned", status_reason=None, run_id=None, used=None, note=req.note)
         self.w.wakeups[wid] = w
         self._emit(s.LiveEvent(type="calendar", data={"id": wid}))
         return w
@@ -1394,6 +1413,16 @@ class MockBackend(Backend):
         m = self._chat_add(chat_id, "owner", req.body)
         self._chat_add(chat_id, "assistant", f"(mock) You said: {req.body}", {"calls": []})
         return m
+
+    def unqueue_chat_message(self, chat_id: int, message_id: int) -> s.Chat:
+        msgs = self.w.chat_messages.get(chat_id, [])
+        m = next((x for x in msgs if x.id == message_id and x.role == "owner"), None)
+        if not m:
+            raise NotFound(f"message {message_id}")
+        if not (m.data or {}).get("queued"):
+            raise Conflict("sent", "That message was already sent.")
+        msgs.remove(m)
+        return self._chat(chat_id)
 
     def stop_chat(self, chat_id: int) -> s.Chat:
         return self._chat(chat_id)

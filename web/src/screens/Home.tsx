@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 import type { S } from '../api/client'
 import { useCalendar, useClaims, useInbox, useJobs, useMe, useMembership, useRecent, useStatus, useSystem, useUpdateInfo } from '../api/queries'
@@ -5,6 +6,7 @@ import { useTimeFormat } from '../app/timeFormat'
 import { CardPlace, InboxCard } from '../components/Cards'
 import { ago, pts, stamp } from '../components/format'
 import { Markdown } from '../components/Markdown'
+import { WakeNowDialog } from '../components/WakeNowDialog'
 
 // Home, ported from the mockup's HOME screen: the greeting and the assistant's state; on the
 // left what's waiting on you and recent messages; on the right what it's working on, what's
@@ -29,6 +31,7 @@ export function Home() {
   const cal = useCalendar()
   const nav = useNavigate()
   const hub = useMembership().data
+  const [wakeOpen, setWakeOpen] = useState(false)
   const st = status.data
   const top = [...(waiting.data ?? [])].sort((a, b) => Number(b.kind === 'security') - Number(a.kind === 'security')).slice(0, 3)  // security first
   const upcoming = (cal.data?.wakeups ?? []).filter((w) => w.status === 'planned').slice(0, 3)
@@ -37,9 +40,15 @@ export function Home() {
   return (
     <div className="home">
       <div className="home-head">
-        <h1>{greeting()}{me.data?.display_name ? `, ${me.data.display_name}` : ''}</h1>
+        <div className="row-between" style={{ gap: 12, flexWrap: 'wrap' }}>
+          <h1>{greeting()}{me.data?.display_name ? `, ${me.data.display_name}` : ''}</h1>
+          {st?.state !== 'working' && (
+            <button className="btn primary small" onClick={() => setWakeOpen(true)}>Wake now</button>
+          )}
+        </div>
         {st && <div className="home-state"><span className={`dot ${st.state === 'working' ? 'working' : ''}`} /><span className="s">{STATE[st.state]}</span><span>{stateText}</span></div>}
       </div>
+      <WakeNowDialog open={wakeOpen} onClose={() => setWakeOpen(false)} />
 
       {hub?.state === 'joined' && (hub.check?.ok === false || !!hub.hub_key_alarm) && (
         <Link to="/settings/hub" className="hub-alert">

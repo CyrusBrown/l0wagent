@@ -84,6 +84,12 @@ class RunnerClient:
     async def login_code(self, code: str) -> dict:
         return await self._call("POST", "/auth/login/code", timeout=120, json={"code": code})
 
+    async def gemini_login_start(self) -> dict:
+        return await self._call("POST", "/auth/gemini/login", timeout=60)
+
+    async def gemini_login_code(self, code: str) -> dict:
+        return await self._call("POST", "/auth/gemini/login/code", timeout=120, json={"code": code})
+
     async def consult(self, payload: dict) -> dict:
         """One reviewer turn (blocks until it ends)."""
         return await self._call("POST", "/consult", timeout=600, json=payload)

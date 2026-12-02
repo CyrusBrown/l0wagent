@@ -51,13 +51,18 @@ from .db import Database
 SUBSCRIPTION = "claude-subscription"
 API = "anthropic-api"
 OPENCODE_GO = "opencode-go"
+GOOGLE_AI_PRO = "google-ai-pro"
+OAUTH_PROVIDERS = {SUBSCRIPTION, GOOGLE_AI_PRO}
 KEY_PROVIDERS = {API: "Anthropic API", OPENCODE_GO: "opencode Go"}
-RUNTIME = {SUBSCRIPTION: "claude-code", API: "claude-code", OPENCODE_GO: "opencode"}
+MODEL_LIST_PROVIDERS = {OPENCODE_GO, GOOGLE_AI_PRO}
+RUNTIME = {SUBSCRIPTION: "claude-code", API: "claude-code", OPENCODE_GO: "opencode", GOOGLE_AI_PRO: "gemini-cli"}
 # opencode Go: the models the assistant may use (the owner picks them from Go's catalog on
 # Settings → Providers). Roles, wakeups and chats name a model directly, with an effort:
 # "opencode-go/glm-5.3/high". Defaults picked from Go's catalog (2026-11), cheapest first.
 GO_DEFAULT_MODELS = ["opencode-go/deepseek-v4.1-flash", "opencode-go/deepseek-v4-pro", "opencode-go/glm-5.3"]
-# Older configs and Claude-style tiers ("sonnet/medium") on Go map by size to the enabled list.
+# Google AI Pro (Gemini CLI via Google OAuth): CLI model aliases & concrete model IDs.
+GEMINI_DEFAULT_MODELS = ["google-ai-pro/flash", "google-ai-pro/pro", "google-ai-pro/auto"]
+# Older configs and Claude-style tiers ("sonnet/medium") on Go/Gemini map by size to the enabled list.
 GO_FAMILY_INDEX = {"haiku": 0, "sonnet": 1, "opus": 2}
 EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 CLAUDE_MODELS = ["haiku", "sonnet", "opus"]
@@ -87,8 +92,12 @@ MODEL_PRICES = {
     "claude-opus-5-5": (4.0, 20.0, 0.20), "claude-opus-5": (5.0, 25.0, 0.50), "claude-opus-4": (5.0, 25.0, 0.50),
     "claude-sonnet-5-5": (2.0, 10.0, 0.10), "claude-sonnet-5": (2.0, 10.0, 0.20), "claude-sonnet-4": (3.0, 15.0, 0.30),
     "claude-haiku-5-5": (0.10, 0.50, 0.01), "claude-haiku-4": (1.0, 5.0, 0.10),
+    # Google Gemini list prices, $ per million tokens (used for Google AI Pro token-to-point accounting).
+    "gemini-2.5-pro": (1.25, 10.0, 0.31), "gemini-2.5-flash-lite": (0.10, 0.40, 0.025), "gemini-2.5-flash": (0.30, 2.50, 0.075),
+    "pro": (1.25, 10.0, 0.31), "flash-lite": (0.10, 0.40, 0.025), "flash": (0.30, 2.50, 0.075), "auto": (1.25, 10.0, 0.31),
 }
-FAMILY_CURRENT = {"fable": "claude-fable-5-2", "mythos": "claude-mythos-5-2", "opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5", "haiku": "claude-haiku-5-5"}
+FAMILY_CURRENT = {"fable": "claude-fable-5-2", "mythos": "claude-mythos-5-2", "opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5", "haiku": "claude-haiku-5-5",
+                  "gemini": "gemini-2.5-pro"}
 CACHE_WRITE_5M, CACHE_WRITE_1H = 1.25, 2.0
 
 TIERS = ["haiku/low", "sonnet/low", "sonnet/medium", "sonnet/high", "opus/low", "opus/medium", "opus/high"]
@@ -137,11 +146,13 @@ class Effective:
 
 def default_config(kind: str) -> dict:
     month = kind == OPENCODE_GO
-    cfg = {"level": "steady", "overrides": {}, "boost": None, "reply_pts": 30.0 if kind == SUBSCRIPTION else 40.0 if month else 10.0,
+    cfg = {"level": "steady", "overrides": {}, "boost": None, "reply_pts": 30.0 if kind in OAUTH_PROVIDERS else 40.0 if month else 10.0,
            "fallback_pts": None, "chat_cap": None, "period": "month" if month else "week", "reset_day": 1,
            "caps": {"five_hour": 0.2, "week": 0.5} if month else None}
     if kind == OPENCODE_GO:
         cfg["models"] = list(GO_DEFAULT_MODELS)
+    elif kind == GOOGLE_AI_PRO:
+        cfg["models"] = list(GEMINI_DEFAULT_MODELS)
     return cfg
 
 
@@ -280,6 +291,15 @@ class Budgets:
             self.db.ex("INSERT INTO providers(id, kind, label, enabled, credential_enc, config_json, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?)",
                        (kind, kind, label or KEY_PROVIDERS[kind], 1, enc, json.dumps(default_config(kind)), now, now))
 
+    def add_google_ai_pro(self, label: str | None = None) -> None:
+        """Create or enable the Google AI Pro provider (authenticated via Gemini CLI OAuth)."""
+        now = self.db.now()
+        if self.db.q1("SELECT 1 FROM providers WHERE id=?", (GOOGLE_AI_PRO,)):
+            self.db.ex("UPDATE providers SET label=COALESCE(?, label), enabled=1, updated_at=? WHERE id=?", (label, now, GOOGLE_AI_PRO))
+        else:
+            self.db.ex("INSERT INTO providers(id, kind, label, enabled, config_json, created_at, updated_at) VALUES(?,?,?,?,?,?,?)",
+                       (GOOGLE_AI_PRO, GOOGLE_AI_PRO, label or "Google AI Pro", 1, json.dumps(default_config(GOOGLE_AI_PRO)), now, now))
+
     def provider_env(self, pid: str) -> dict[str, str]:
         """Extra environment for a session on this provider (a key goes only to sessions that use it)."""
         key = self.credential(pid) if pid in KEY_PROVIDERS else None
@@ -291,22 +311,25 @@ class Budgets:
         return self._row(pid)["kind"]
 
     def models(self, pid: str) -> list[str] | None:
-        """opencode providers: the enabled model ids, in the owner's order; None for Claude providers."""
-        if self.kind(pid) != OPENCODE_GO:
+        """opencode / Google AI Pro providers: the enabled model ids, in the owner's order; None for Claude providers."""
+        kind = self.kind(pid)
+        if kind not in MODEL_LIST_PROVIDERS:
             return None
-        raw = self.config(pid).get("models") or list(GO_DEFAULT_MODELS)
+        defaults = GEMINI_DEFAULT_MODELS if kind == GOOGLE_AI_PRO else GO_DEFAULT_MODELS
+        raw = self.config(pid).get("models") or list(defaults)
         if isinstance(raw, dict):  # the first M6 builds kept a model per tier name
             raw = [v["model"] for k, v in sorted(raw.items(), key=lambda kv: GO_FAMILY_INDEX.get(kv[0], 9)) if isinstance(v, dict) and v.get("model")]
-        return [m for i, m in enumerate(raw) if m not in raw[:i]] or list(GO_DEFAULT_MODELS)
+        return [m for i, m in enumerate(raw) if m not in raw[:i]] or list(defaults)
 
     def set_models(self, pid: str, models: list[str]) -> None:
-        if self.kind(pid) != OPENCODE_GO:
-            raise BadRequest("no_models", "Only opencode providers have a model list; Claude's are haiku, sonnet and opus.")
+        kind = self.kind(pid)
+        if kind not in MODEL_LIST_PROVIDERS:
+            raise BadRequest("no_models", "Only opencode and Google AI Pro providers have a model list; Claude's are haiku, sonnet and opus.")
         clean = []
         for m in models:
             m = (m or "").strip()
-            if not m.startswith(OPENCODE_GO + "/") or len(m) > 120 or any(c.isspace() for c in m):
-                raise BadRequest("bad_model", f"Models look like {OPENCODE_GO}/<model>, as `opencode models {OPENCODE_GO}` lists them.")
+            if not m.startswith(kind + "/") or len(m) > 120 or any(c.isspace() for c in m):
+                raise BadRequest("bad_model", f"Models look like {kind}/<model>.")
             if m not in clean:
                 clean.append(m)
         if not clean:
@@ -316,24 +339,25 @@ class Budgets:
         self.save_config(pid, cfg)
 
     def model_options(self, pid: str) -> list[str]:
-        """What a role or wakeup may name on this provider: Claude's tiers, or the enabled opencode models."""
+        """What a role or wakeup may name on this provider: Claude's tiers, or the enabled provider models."""
         return self.models(pid) or list(TIERS)
 
     def resolve(self, pid: str, tier: str) -> tuple[str, str | None]:
-        """(model, effort) for a provider: on opencode Go a Claude-style name maps by size to the enabled models."""
+        """(model, effort) for a provider: on opencode Go / Google AI Pro a Claude-style name maps by size to the enabled models."""
         model, effort = split_tier(tier)
         models = self.models(pid)
         if models is None:
             return model, effort
+        kind = self.kind(pid)
         if model not in models:
             if model in GO_FAMILY_INDEX:
                 model = models[min(GO_FAMILY_INDEX[model], len(models) - 1)]
-            elif not model.startswith(OPENCODE_GO + "/"):
+            elif not model.startswith(kind + "/"):
                 model = models[0]
         return model, effort
 
     def tier_allowed(self, pid: str, tier: str, allowed: list[str]) -> bool:
-        """Is this model/effort allowed? Claude: the exact tier is listed. opencode: its model is listed."""
+        """Is this model/effort allowed? Claude: the exact tier is listed. opencode/Gemini: its model is listed."""
         if self.models(pid) is None:
             return tier in allowed
         model, _ = self.resolve(pid, tier)
@@ -344,8 +368,11 @@ class Budgets:
         from .catalog import variants
 
         model, effort = self.resolve(pid, tier)
+        kind = self.kind(pid)
+        if kind == GOOGLE_AI_PRO:
+            return {"runtime": "gemini-cli", "model": model.removeprefix(GOOGLE_AI_PRO + "/"), "effort": None}
         if self.models(pid) is None:
-            return {"runtime": RUNTIME.get(self.kind(pid), "claude-code"), "model": model, "effort": effort}
+            return {"runtime": RUNTIME.get(kind, "claude-code"), "model": model, "effort": effort}
         return {"runtime": "opencode", "model": model, "effort": pick_variant(effort, variants(model))}
 
     # ── time ───────────────────────────────────────────────────────────────
@@ -363,10 +390,15 @@ class Budgets:
         return "week" if pid == SUBSCRIPTION else (self.config(pid).get("period") or "week")
 
     def week(self, pid: str, now: datetime | None = None) -> tuple[datetime, datetime]:
-        """The provider's budget period: a subscription's weekly window; a month from the reset
-        day (00:00 local); else the week from Monday 00:00 local."""
+        """The provider's budget period: a subscription's weekly window; a day from 00:00 local;
+        a month from the reset day (00:00 local); else the week from Monday 00:00 local."""
         now = now or self.now()
-        if self.period_unit(pid) == "month":
+        unit = self.period_unit(pid)
+        if unit == "day":
+            loc = self.local(now)
+            start = loc.replace(hour=0, minute=0, second=0, microsecond=0)
+            return start.astimezone(UTC), (start + timedelta(days=1)).astimezone(UTC)
+        if unit == "month":
             day = min(max(int(self.config(pid).get("reset_day") or 1), 1), 28)
             loc = self.local(now)
             start = loc.replace(day=day, hour=0, minute=0, second=0, microsecond=0)
@@ -417,7 +449,7 @@ class Budgets:
             return None
         now = now or self.now()
         allowance = self.effective(pid, now).limits.allowance
-        for key, window, label in (("five_hour", timedelta(hours=5), "5 hours"), ("week", timedelta(days=7), "7 days")):
+        for key, window, label in (("five_hour", timedelta(hours=5), "5 hours"), ("day", timedelta(days=1), "24 hours"), ("week", timedelta(days=7), "7 days")):
             share = caps.get(key)
             if share and allowance > 0:
                 used = self.spent(pid, now - window, now + timedelta(seconds=1))
@@ -443,14 +475,19 @@ class Budgets:
                         _hm(w[key])
                     except (KeyError, ValueError) as e:
                         raise BadRequest("bad_hours", "Allowed hours look like {\"days\": [0..6], \"start\": \"HH:MM\", \"end\": \"HH:MM\"}.") from e
-            bad = [t for t in ov.get("tiers") or [] if t not in TIERS]
+            valid_tiers = self.model_options(pid)
+            bad = [t for t in ov.get("tiers") or [] if t not in valid_tiers]
             if bad:
-                raise BadRequest("bad_tier", f"Unknown tier(s): {', '.join(bad)}. Known: {', '.join(TIERS)}.")
+                raise BadRequest("bad_tier", f"Unknown model/tier(s): {', '.join(bad)}. Known: {', '.join(valid_tiers)}.")
             cfg["overrides"] = ov
         if patch.reply_pts is not None:
             cfg["reply_pts"] = max(0.0, patch.reply_pts)
         if patch.fallback_pts is not None:
             cfg["fallback_pts"] = max(0.0, patch.fallback_pts) or None
+        if patch.pts_per_usd is not None:
+            if pid == SUBSCRIPTION:
+                raise BadRequest("calibrated", "The Claude subscription's points per dollar are calibrated from its usage meter.")
+            cfg["pts_per_usd"] = max(0.1, float(patch.pts_per_usd))
         if patch.period is not None:
             if pid == SUBSCRIPTION and patch.period != "week":
                 raise BadRequest("weekly_only", "The Claude subscription's budget is weekly: its usage meter is.")
@@ -520,6 +557,9 @@ class Budgets:
     # ── points ─────────────────────────────────────────────────────────────
     def pts_per_usd(self, pid: str) -> float:
         if pid != SUBSCRIPTION:
+            cfg_rate = self.config(pid).get("pts_per_usd")
+            if cfg_rate:
+                return float(cfg_rate)
             return 10.0
         row = self.db.q1("SELECT value FROM kv WHERE key='pts_per_usd'")
         try:
@@ -705,7 +745,7 @@ class Budgets:
             reply_allowance=eff.reply_pts, reply_left=round(max(0.0, eff.reply_pts - self.spent(pid, start, end, bucket="reply")), 1),
             scheduled=round(scheduled, 1), week_start=start, resets_at=end, pace=pace, native=native, pts_per_usd=round(self.pts_per_usd(pid), 3),
             bonus_pts=round(bonus, 1), spend_from=spend_from, allowance_used=round(allowance_used, 1),
-            fallback_pts=self.fallback_pts(pid, now), has_credential=bool(row["credential_enc"]) or pid == SUBSCRIPTION,
+            fallback_pts=self.fallback_pts(pid, now), has_credential=bool(row["credential_enc"]) or pid in OAUTH_PROVIDERS,
             period=eff.period, reset_day=int(self.config(pid).get("reset_day") or 1) if eff.period == "month" else None,  # type: ignore[arg-type]
             caps=s.BudgetCaps(**(self.config(pid).get("caps") or {})) if pid != SUBSCRIPTION and self.config(pid).get("caps") else None,
             cap_reason=self.cap_reason(pid, now), model_options=self.model_options(pid),
@@ -789,7 +829,7 @@ class Budgets:
                  f"Reply budget: {b.reply_left:.0f} of {b.reply_allowance:.0f} {UNIT} left.",
                  f"Pace: {b.pace}."]
         if b.caps:
-            caps = [f"{v:.0%} of the {eff.period}'s allowance in any {lbl}" for v, lbl in ((b.caps.five_hour, "5 hours"), (b.caps.week, "7 days")) if v]
+            caps = [f"{v:.0%} of the {eff.period}'s allowance in any {lbl}" for v, lbl in ((b.caps.five_hour, "5 hours"), (b.caps.day, "24 hours"), (b.caps.week, "7 days")) if v]
             lines.append(f"Caps: at most {' and '.join(caps)}." + (f" Now: {b.cap_reason}" if b.cap_reason else ""))
         if b.room_below_reserve is not None and b.room_below_reserve < lim.allowance + b.bonus_pts - b.allowance_used:
             lines.append(f"Your allowance is capped by the owner's reserve: {b.room_below_reserve:.0f} {UNIT} of room below {self.settings.get('RESERVE_WEEKLY_PCT'):.0f}% weekly usage.")

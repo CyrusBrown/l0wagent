@@ -294,6 +294,8 @@ class FakeClient:
         out = Turn(model=self.model, usage={"input_tokens": 2000, "output_tokens": 120}, cost_usd=0.25)
         if "fake:fail" in last_owner:
             raise ChatError("Fake failure (fake:fail).")
+        if not after_tool and "fake:slow" in last_owner:
+            await asyncio.sleep(0.6)
         if not after_tool and "fake:tools" in last_owner:
             out.calls = [{"id": f"c{time.time_ns()}", "name": "list_threads", "input": {}}, {"id": f"c{time.time_ns() + 1}", "name": "status", "input": {}}]
             return out
@@ -562,18 +564,68 @@ class Chats:
                 return self._msg(old)
         if self.db.q1("SELECT 1 FROM oauth_grants WHERE chat_id=?", (chat_id,)):
             raise Conflict("connector_chat", "This chat logs a connected app's tool calls and cards; start a new chat to talk.")
-        if row["busy"]:
-            raise Conflict("busy", "The chat is still replying.")
+        # While a reply is running, the message waits in a queue and goes as the next turn.
+        queued = bool(row["busy"])
+        if not queued:
+            self._flush(chat_id)  # anything left queued (a restart) goes ahead of this message
         why = self.available(row["provider"])
-        mid = self._add(chat_id, "owner", req.body, key=req.idempotency_key)
+        mid = self._add(chat_id, "owner", req.body, {"queued": True} if queued else None, key=req.idempotency_key)
         if req.upload_ids:
             files = self._bind(chat_id, mid, req.upload_ids)
-            self.db.ex("UPDATE chat_messages SET data_json=? WHERE id=?", (json.dumps({"files": files}), mid))
-        if why:
+            self.db.ex("UPDATE chat_messages SET data_json=? WHERE id=?", (json.dumps({"files": files, **({"queued": True} if queued else {})}), mid))
+        if queued:
+            if not self._row(chat_id)["busy"]:  # the reply ended meanwhile: don't leave this one waiting
+                self._next(chat_id)
+        elif why:
             self._add(chat_id, "system", why)
         else:
             self._respond_soon(chat_id)
         return self._msg(self.db.q1("SELECT * FROM chat_messages WHERE id=?", (mid,)))  # type: ignore[arg-type]
+
+    # the queue
+    def _queued(self, chat_id: int) -> list[dict]:
+        return self.db.q("SELECT * FROM chat_messages WHERE chat_id=? AND role='owner' AND json_extract(data_json, '$.queued') "
+                         "ORDER BY id", (chat_id,))
+
+    def _flush(self, chat_id: int) -> int:
+        """Move queued messages to the end of the conversation, as sent now (new ids, so the model
+        sees them after the reply that was running when they were written)."""
+        rows = self._queued(chat_id)
+        for r in rows:
+            data = {k: v for k, v in json.loads(r["data_json"] or "{}").items() if k != "queued"}
+            key = r["idempotency_key"]
+            self.db.ex("UPDATE chat_messages SET idempotency_key=NULL WHERE id=?", (r["id"],))
+            mid = self.db.ex("INSERT INTO chat_messages(chat_id, role, body, data_json, idempotency_key, created_at) VALUES(?,?,?,?,?,?)",
+                             (chat_id, "owner", r["body"], json.dumps(data), key, self.db.now()))
+            self.db.ex("UPDATE chat_files SET message_id=? WHERE message_id=?", (mid, r["id"]))
+            self.db.ex("DELETE FROM chat_messages WHERE id=?", (r["id"],))
+        if rows:
+            self._touch(chat_id)
+        return len(rows)
+
+    def _next(self, chat_id: int) -> bool:
+        """After a reply: send what was queued as the next turn. True if a new turn started."""
+        if not self._flush(chat_id):
+            return False
+        why = self.available(self._row(chat_id)["provider"])
+        if why:
+            self._add(chat_id, "system", why)
+            return False
+        self._respond_soon(chat_id)
+        return True
+
+    def unqueue(self, chat_id: int, message_id: int) -> s.Chat:
+        """Take back a queued message before it's sent (its files can be attached again)."""
+        self._row(chat_id)
+        r = self.db.q1("SELECT * FROM chat_messages WHERE id=? AND chat_id=? AND role='owner'", (message_id, chat_id))
+        if not r:
+            raise NotFound(f"message {message_id}")
+        if not json.loads(r["data_json"] or "{}").get("queued"):
+            raise Conflict("sent", "That message was already sent.")
+        self.db.ex("UPDATE chat_files SET chat_id=NULL, message_id=NULL WHERE message_id=?", (message_id,))
+        self.db.ex("DELETE FROM chat_messages WHERE id=?", (message_id,))
+        self._touch(chat_id)
+        return self.chat(chat_id)
 
     def _respond_soon(self, chat_id: int) -> None:
         self.db.ex("UPDATE chats SET busy=1 WHERE id=?", (chat_id,))
@@ -677,6 +729,8 @@ class Chats:
         rows = []
         for r in self.db.q("SELECT * FROM chat_messages WHERE chat_id=? AND role IN ('owner','assistant','tool','system') ORDER BY id", (chat_id,)):
             row = {**r, "data": json.loads(r["data_json"] or "{}")}
+            if row["data"].get("queued"):
+                continue  # not sent yet: it goes as the next turn
             if r["role"] == "owner":
                 row["blobs"] = [{**f, "data": self._read(f)} for f in self.db.q("SELECT * FROM chat_files WHERE message_id=? ORDER BY id", (r["id"],))]
             rows.append(row)
@@ -767,8 +821,12 @@ class Chats:
             log.exception("chat %s failed", chat_id)
             self._add(chat_id, "system", f"The chat failed: {type(e).__name__}: {str(e)[:200]}")
         finally:
-            self.db.ex("UPDATE chats SET busy=0 WHERE id=?", (chat_id,))
             self.live.emit("chat_delta", {"chat_id": chat_id, "text": None})
+            # Messages queued during this reply go next (also after Stop, which stops only this reply).
+            if not self._next(chat_id):
+                self.db.ex("UPDATE chats SET busy=0 WHERE id=?", (chat_id,))
+                if self._queued(chat_id):  # sent between the check and busy=0
+                    self._next(chat_id)
             self._touch(chat_id)
 
     # cards
@@ -854,7 +912,7 @@ class Chats:
     # hand-off
     def _transcript(self, chat_id: int) -> str:
         lines = [f"# Chat: {self._row(chat_id)['title']}", ""]
-        for r in self.db.q("SELECT * FROM chat_messages WHERE chat_id=? ORDER BY id", (chat_id,)):
+        for r in self.db.q("SELECT * FROM chat_messages WHERE chat_id=? AND NOT coalesce(json_extract(data_json, '$.queued'), 0) ORDER BY id", (chat_id,)):
             if r["role"] == "owner":
                 files = json.loads(r["data_json"] or "{}").get("files") or []
                 lines += [f"**Owner:** {r['body']}" + (f"  (attached: {', '.join(f['name'] for f in files)})" if files else ""), ""]
@@ -901,7 +959,8 @@ class Chats:
         return self.chat(chat_id)
 
     def _auto_summary(self, chat_id: int) -> str:
-        owner = [r["body"] for r in self.db.q("SELECT body FROM chat_messages WHERE chat_id=? AND role='owner' ORDER BY id", (chat_id,))]
+        owner = [r["body"] for r in self.db.q("SELECT body FROM chat_messages WHERE chat_id=? AND role='owner' "
+                                              "AND NOT coalesce(json_extract(data_json, '$.queued'), 0) ORDER BY id", (chat_id,))]
         last = self.db.q1("SELECT body FROM chat_messages WHERE chat_id=? AND role='assistant' AND body!='' ORDER BY id DESC LIMIT 1", (chat_id,))
         text = "What I asked in the chat:\n" + "\n".join(f"- {b[:400]}" for b in owner[-6:])
         if last:

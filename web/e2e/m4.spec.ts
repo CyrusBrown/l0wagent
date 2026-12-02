@@ -24,6 +24,7 @@ test('levels, a wakeup that plans the next one, the calendar and both run views'
   }, { timeout: 60_000 }).toBe(false)
   await page.goto('/runs')
   await page.getByRole('button', { name: 'Wake now' }).click()
+  await page.getByRole('dialog', { name: 'Wake now' }).getByRole('button', { name: /^Wake now/ }).click()
   await expect(page).toHaveURL(/\/runs\/\d+/)
   await expect(page.getByText('Run finished', { exact: false }).first()).toBeVisible({ timeout: 60_000 })
   await expect(page.getByText(/^Reviewer: Nightly/)).toBeVisible()
