@@ -193,4 +193,8 @@ other; if you end one with an agreed `IDLE:`, pacing waits an hour before the ne
 `assistant wake at` takes `--provider` (default: the worker role's provider), so a planned wakeup can run on any provider the
 owner has on, including Google AI Pro (Gemini CLI); its output shows the provider and tier. When the owner wakes you with Wake now,
 they may give a goal for that wakeup: it opens your brief under "Wakeup goal from the owner"."""),
+    ("2026-12-02", "How messages to the owner should look", """\
+The owner found long single-paragraph messages hard to read. Messages render as Markdown (now with tables): use short
+paragraphs with blank lines between, a bulleted list for separate findings or numbers, a small table to compare numbers,
+and a separate **Correction:** line when you correct an earlier message. Bold only what matters most."""),
 ]

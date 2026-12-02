@@ -1,6 +1,7 @@
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown'
 import { Link } from 'react-router'
 import rehypeSanitize, { defaultSchema } from 'rehype-sanitize'
+import remarkGfm from 'remark-gfm'
 import { CodeBox } from './CopyCode'
 import { routeFor } from './format'
 
@@ -64,7 +65,7 @@ export function remarkBareRefs() {
 export function Markdown({ children, fileBase }: { children: string; fileBase?: { volume: string; dir: string } }) {
   return (
     <ReactMarkdown
-      remarkPlugins={[remarkBareRefs]}
+      remarkPlugins={[remarkGfm, remarkBareRefs]}  // GFM: tables, strikethrough, task lists, bare URLs
       rehypePlugins={[[rehypeSanitize, schema]]}
       urlTransform={urlTransform}
       components={{
@@ -73,6 +74,7 @@ export function Markdown({ children, fileBase }: { children: string; fileBase?: 
           if (to) return <Link to={to}>{children}</Link>
           return <a href={href} target="_blank" rel="noopener noreferrer nofollow">{children}</a>
         },
+        table: ({ children }) => <div className="md-table"><table>{children}</table></div>,  // wide tables scroll on a phone
         pre: ({ children, node }) => {
           const code = node?.children?.[0]
           const cls = code && 'properties' in code ? code.properties?.className : undefined

@@ -30,3 +30,14 @@ describe('bare l0wagent:// references', () => {
     expect(refLabel('l0wagent://project/garden')).toBe('project garden')
   })
 })
+
+describe('GFM in agent markdown', () => {
+  it('renders tables (with alignment) and strikethrough, and still drops raw HTML', () => {
+    const { container } = show('| Run | Tokens |\n|---|---:|\n| S2 | 94.6M |\n\n~~1 hour~~ 3 hours <b>raw</b>')
+    expect(screen.getByRole('table')).toBeInTheDocument()
+    expect(screen.getByRole('columnheader', { name: 'Tokens' })).toHaveStyle({ textAlign: 'right' })
+    expect(container.querySelector('.md-table td')?.textContent).toBe('S2')
+    expect(container.querySelector('del')?.textContent).toBe('1 hour')
+    expect(container.querySelector('b')).toBeNull()
+  })
+})

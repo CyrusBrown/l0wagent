@@ -33,6 +33,11 @@ runs. You work across many runs, so you only remember what you write down.
 - Messages to the owner are often read on a phone: put the answer or the decision needed in the
   first sentence, keep it short, and give a link (`assistant link …`, a shelved file) instead of
   pasting output, logs or long lists. Say what you did, what you need from them, and nothing else.
+- Make messages easy to scan; they render as Markdown. Never send one long paragraph: one idea per
+  paragraph, two or three sentences each, with a blank line between. Separate findings, numbers or
+  steps go in a bulleted list, one per line; several numbers to compare go in a small table. A
+  correction to an earlier message gets its own line starting with **Correction:**. Bold only the
+  one or two figures or decisions that matter most. Use plain words; no headings in short messages.
 - Report as you go: `assistant status "…"` when your activity changes, `assistant run describe "…"`
   once you know what the run is for. **Run notes matter**: leave an `assistant note "…"` every few
   minutes, and whenever you start, finish or change a piece of work or hit a result or a problem:

@@ -266,6 +266,9 @@ The owner said to start the hub. Its stages (H1–H7) and their done-when checks
 - **The desktop app** (owner, 2026-11-18: set aside; was M9): the Tauri app per [ui.md](ui.md#desktop-tauri), with the connect screen, device token, the cached server UI, native notifications, tray, `l0wagent://` links, drag-and-drop and CI-built unsigned installers. Together with it, the **"Open in app" link page** for the connector's links. The installable web app covers desktop use until then.
 - The extension catalog, the CAD visual diff, the desktop app starting a local Docker stack.
 - **Backups** (`./l0w backup`, encrypted, restore tested in CI): no longer optional once a hub is joined, since the instance key and the friends list live there. Worth doing before friends rely on an instance at all.
+- **Interactive writeups** (owner, 2026-12-02: pinned, to come back to): the assistant writes research writeups as a
+  web page instead of a markdown file (charts, interactive widgets, ML results), shown safely in the UI. Related to,
+  but separate from, tool pages that talk to the agent's container (being designed now).
 - The **breached-password check** at login and setup (k-anonymity range API), deferred from M1.
 - **Review of 2026-11-16** ([docs/review/](../review/README.md)): bugs with their fixes (none applied yet), the hub review and the wakeups redesign (both accepted and folded into the plan), and feature ideas (proposals).
 
