@@ -5,6 +5,7 @@ Each release's section becomes its GitHub release notes, which the app shows in 
 
 ## Unreleased
 
+- Google AI Pro: added Gemini 4 (Hydrogen, Neon, Carbon) and Gemini 3 models and pricing to the model catalog, and switched the Budgets & levels provider selector to a dropdown.
 - Fixed: adding Google AI Pro failed with "no sign-in link from `gemini`". The Gemini CLI had no login method set, refused
   untrusted folders and won't do a manual Google login headless; the runner now sets those up and shows the real sign-in link.
 

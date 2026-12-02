@@ -136,16 +136,21 @@ export function Budgets() {
       {o.providers.length > 1 && (
         <section className="set-section">
           <div className="set-title">Provider limits</div>
-          <div className="chips" role="tablist" aria-label="Choose provider to configure">
-            {o.providers.map((p) => (
-              <button key={p.provider} type="button" role="tab" aria-selected={p.provider === b.provider}
-                className={`chip-opt ${p.provider === b.provider ? 'on' : ''}`}
-                onClick={() => pickProvider(p.provider)}>
-                {p.label} · {Math.round(p.left)} / {Math.round(p.allowance)} pts
-              </button>
-            ))}
+          <div className="set-rows">
+            <Row label="Provider" hint="each provider has its own allowance, period, caps, allowed hours, and model list">
+              <Select
+                variant="input"
+                label="Choose provider to configure"
+                value={b.provider}
+                options={o.providers.map((p) => ({
+                  value: p.provider,
+                  label: p.label,
+                  hint: `${Math.round(p.left)} / ${Math.round(p.allowance)} pts`,
+                }))}
+                onChange={pickProvider}
+              />
+            </Row>
           </div>
-          <div className="sub" style={{ fontSize: 12.5 }}>Each provider has its own points allowance, period, caps, allowed hours, and model list.</div>
         </section>
       )}
       <section className="set-section">

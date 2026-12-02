@@ -87,7 +87,7 @@ describe('Wake now dialog', () => {
 })
 
 describe('Per-provider budgets & Google AI Pro provider', () => {
-  it('shows provider tabs when multiple providers exist and switches to Google AI Pro daily/caps settings', async () => {
+  it('shows provider dropdown when multiple providers exist and switches to Google AI Pro daily/caps settings', async () => {
     const baseBudget = table['/api/budget'] as { providers: Record<string, unknown>[]; [k: string]: unknown }
     const claude = baseBudget.providers[0]
     const google = {
@@ -106,8 +106,10 @@ describe('Per-provider budgets & Google AI Pro provider', () => {
     overrides['/api/budget'] = { ...baseBudget, providers: [claude, google] }
 
     renderAt('/settings/budgets')
-    const googleTab = await screen.findByRole('tab', { name: /Google AI Pro/ })
-    fireEvent.click(googleTab)
+    const trigger = await screen.findByRole('button', { name: /Choose provider to configure/ })
+    fireEvent.click(trigger)
+    const googleOpt = await screen.findByRole('option', { name: /Google AI Pro/ })
+    fireEvent.click(googleOpt)
 
     expect(await screen.findByText('Level · Google AI Pro')).toBeInTheDocument()
     expect(screen.getByText('Points per $1')).toBeInTheDocument()

@@ -93,6 +93,10 @@ MODEL_PRICES = {
     "claude-sonnet-5-5": (2.0, 10.0, 0.10), "claude-sonnet-5": (2.0, 10.0, 0.20), "claude-sonnet-4": (3.0, 15.0, 0.30),
     "claude-haiku-5-5": (0.10, 0.50, 0.01), "claude-haiku-4": (1.0, 5.0, 0.10),
     # Google Gemini list prices, $ per million tokens (used for Google AI Pro token-to-point accounting).
+    "gemini-4-carbon": (4.00, 20.0, 0.20), "gemini-4-neon": (3.00, 15.0, 0.15), "gemini-4-hydrogen": (1.50, 7.50, 0.075),
+    "gemini-3.8-flash": (0.75, 3.75, 0.075), "gemini-3.5-flash-lite": (0.30, 2.50, 0.03), "gemini-3.5-flash": (0.30, 2.50, 0.075),
+    "gemini-3.1-pro": (2.00, 12.0, 0.20), "gemini-3.1-flash-lite": (0.10, 0.40, 0.025),
+    "gemini-3-pro": (2.00, 12.0, 0.20), "gemini-3-flash": (0.50, 3.00, 0.05),
     "gemini-2.5-pro": (1.25, 10.0, 0.31), "gemini-2.5-flash-lite": (0.10, 0.40, 0.025), "gemini-2.5-flash": (0.30, 2.50, 0.075),
     "pro": (1.25, 10.0, 0.31), "flash-lite": (0.10, 0.40, 0.025), "flash": (0.30, 2.50, 0.075), "auto": (1.25, 10.0, 0.31),
 }
