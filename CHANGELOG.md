@@ -3,7 +3,7 @@
 Each release's section becomes its GitHub release notes, which the app shows in the
 "Update available" banner. Versions follow the milestones until 1.0.
 
-## Unreleased
+## 0.8.1
 
 - Google AI Pro now runs on Antigravity CLI (`agy`, pinned to 1.5.23) instead of Gemini CLI, with Gemini 4 Hydrogen, Neon,
   Carbon and the Orchestrator models and their effort levels. Sign in again under Settings → Providers: the old Gemini CLI
