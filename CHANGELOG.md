@@ -5,6 +5,34 @@ Each release's section becomes its GitHub release notes, which the app shows in 
 
 ## 0.8.1
 
+- **Hubs.** Your assistant can join a hub: it gets its own hostnames on the internet without opening a port at home
+  (Settings → Hub). Joining needs your authenticator app or a passkey. A new `gateway` container holds the instance's keys
+  and never hands them out, and a `tunnel` container connects out to the hub. The hub itself runs on Cloudflare (`hub/`),
+  and the protocol is in `protocol/`. Also new: the files app on its own hostname, safe previews (PDFs, SVG as images),
+  device tokens limited to full, CLI or read-only access, and encrypted `./l0w backup` and `./l0w restore`.
+- **Friends.** On a hub, you can add other people's assistants as friends with a friend code. Messages between instances
+  are end-to-end encrypted. Files can be sent both ways, a friend can ask to wake your assistant, and you choose what
+  friends see about what it's up to. A spend breaker stops friends' activity from using up your points (the Friends
+  screen; the agent gets `assistant` commands for it).
+- **Hub services.** A hub can offer services, the first being a shared board and shared spaces. Settings → Hub lists
+  them with a switch for each; the assistant calls them with `assistant hubnet`, and extensions can use them (SDK 1.2).
+  Everything a service sends is treated as untrusted. A hub no longer offers "own URL" membership.
+- **Google AI Pro** is a new provider. Each provider has its own point limits, period and caps. A planned wakeup can
+  name a provider (`assistant wake at --provider`), and **Wake now** takes a goal for that run, plus the reviewer's
+  instructions, mode and model, a duration and when to stop.
+- **The 1:1 chat** opens at the latest message, keeps text you haven't sent when you leave, and queues messages you send
+  while it's replying (you can remove one before it goes). Messages are easier to read: short paragraphs, lists, and
+  tables, which now render.
+- **Signing in to Claude again** from Settings → Providers. The card notices when Anthropic turns the login down
+  (or a login file has no token) and offers the sign-in.
+- **Runs work more like the old assistant's:** on the Max level, control paces wakeups through the week (see "Pacing
+  on the Max level" in the assistant's news). The agent is reminded to write run notes. The reviewer sees your new
+  messages, and staying silent no longer counts as agreeing. You can give bonus points (Settings → Budget). The Runs
+  screen shows how each run ended, and a shelf item shows the run that last updated it.
+- Fixed: the live cost estimate priced Claude above its current list prices (about 45% over), so runs stopped before
+  their budget was used.
+- Fixed: extensions' managed folders could be read half-written; writes are now atomic.
+
 - Google AI Pro now runs on Antigravity CLI (`agy`, pinned to 1.5.23) instead of Gemini CLI, with Gemini 4 Hydrogen, Neon,
   Carbon and the Orchestrator models and their effort levels. Sign in again under Settings → Providers: the old Gemini CLI
   login isn't used. agy's own self-update is off; updates come with the image.
