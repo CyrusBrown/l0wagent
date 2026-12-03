@@ -62,7 +62,7 @@ SEED = Path(os.environ.get("RUNNER_SEED", "/opt/seed"))
 RUNTIME = os.environ.get("RUNNER_RUNTIME", "claude-code")
 CLAUDE = os.environ.get("CLAUDE_BIN", "claude")
 OPENCODE = os.environ.get("OPENCODE_BIN", "opencode")
-GEMINI = os.environ.get("GEMINI_BIN", "gemini")
+GEMINI = os.environ.get("AGY_BIN") or os.environ.get("GEMINI_BIN", "agy")
 OPENCODE_PLUGIN = Path(os.environ.get("OPENCODE_PLUGIN", str(Path(__file__).parent / "opencode-plugin.js")))
 SETTINGS = os.environ.get("CLAUDE_SETTINGS", "/opt/runner/claude-settings.json")
 PRE_RUN = WORKSPACE / "system" / "pre-run.sh"
@@ -275,36 +275,82 @@ def opencode_argv(model: str, effort: str | None, resume: str | None) -> list[st
     return argv
 
 
-GEMINI_THINKING = {"minimal": "MINIMAL", "low": "LOW", "medium": "MEDIUM", "high": "HIGH", "xhigh": "HIGH", "max": "HIGH"}
+# Map legacy Gemini CLI aliases (if any remain in older configs) to Antigravity CLI slugs.
+AGY_MODEL_ALIAS = {"pro": "gemini-4-neon", "flash": "gemini-4-hydrogen", "flash-lite": "gemini-4-hydrogen"}
 
 
-def gemini_config(model: str, effort: str | None) -> dict:
-    """Per-session system settings for Gemini CLI (passed via GEMINI_CLI_SYSTEM_SETTINGS_PATH):
-    OAuth auth, no folder trust prompt, no self-update, and thinkingLevel mapped from effort."""
-    cfg: dict = {
-        "security": {"auth": {"selectedType": "oauth-personal"}, "folderTrust": {"enabled": False}},
-        "general": {"enableAutoUpdate": False, "enableAutoUpdateNotification": False},
+def agy_settings() -> dict:
+    """Per-session settings for Antigravity CLI (`--settings`, never saved to disk)."""
+    return {
+        "allowNonWorkspaceAccess": True,
+        "artifactReviewPolicy": "always-proceed",
+        "showTips": False,
+        "showFeedbackSurvey": False,
+        "enableTerminalSandbox": False,
     }
-    level = GEMINI_THINKING.get((effort or "").lower())
-    if level:
-        ov = [{"match": {"model": "chat-base"},
-               "modelConfig": {"generateContentConfig": {"thinkingConfig": {"thinkingLevel": level}}}}]
-        if model and model != "auto":
-            ov.append({"match": {"model": model},
-                       "modelConfig": {"generateContentConfig": {"thinkingConfig": {"thinkingLevel": level}}}})
-        cfg["modelConfigs"] = {"customOverrides": ov}
-    return cfg
 
 
-def gemini_argv(model: str, resume: str | None, reviewer: bool = False) -> list[str]:
-    argv = [GEMINI, "--output-format", "stream-json", "--skip-trust"]
-    if not reviewer:
-        argv += ["--approval-mode", "yolo"]
-    if model and model != "auto":
-        argv += ["--model", model]
+def agy_prompt_line(prompt: str, system_append: str, resumed: bool) -> bytes:
+    text = f"{system_append.strip()}\n\n---\n\n{prompt}" if (not resumed and system_append.strip()) else prompt
+    return (json.dumps({"event": "user", "message": {"content": text}}) + "\n").encode()
+
+
+def gemini_argv(model: str, effort: str | None = None, resume: str | None = None,
+                settings_file: Path | None = None, reviewer: bool = False) -> list[str]:
+    argv = [GEMINI, "--input-format", "stream-json", "--output-format", "stream-json", "--disable-slash-commands"]
+    if reviewer:
+        argv += ["--mode", "plan", "--add-dir", str(WORKSPACE)]
+    else:
+        argv += ["--dangerously-skip-permissions"]
+    if settings_file:
+        argv += ["--settings", str(settings_file)]
+    m = AGY_MODEL_ALIAS.get(model, model) if model else ""
+    if m and m != "auto":
+        argv += ["--model", m]
+    if effort and not m.startswith("gemini-pro-orchestrator"):
+        argv += ["--effort", effort]
     if resume:
-        argv += ["--resume", resume]
+        argv += ["--conversation", resume]
     return argv
+
+
+class AgyFilter:
+    """Collapses incremental `agy --output-format stream-json` step_update deltas into clean
+    per-step events (and stamps the requested model onto init/result for pricing)."""
+
+    def __init__(self, model: str):
+        self.model = AGY_MODEL_ALIAS.get(model, model) if model else ""
+        self._text: dict[int, list[str]] = {}
+
+    def process(self, ev: dict) -> dict | None:
+        kind = ev.get("event")
+        if kind == "init":
+            init = ev.setdefault("init", {})
+            if isinstance(init, dict) and not init.get("model") and self.model and self.model != "auto":
+                init["model"] = self.model
+            return ev
+        if kind == "step_update":
+            su = ev.get("step_update") or {}
+            stype, state, idx = su.get("step_type"), su.get("state"), int(su.get("step_index") or 0)
+            if stype == "agent_response":
+                delta = su.get("text_delta") or ""
+                if delta:
+                    self._text.setdefault(idx, []).append(delta)
+                if state != "DONE":
+                    return None
+                full = "".join(self._text.pop(idx, []))
+                if full:
+                    su["text"] = full
+                return ev
+            if stype == "tool" and state != "DONE":
+                return None
+            return ev
+        if kind == "result":
+            res = ev.get("result")
+            if isinstance(res, dict) and not res.get("model") and self.model and self.model != "auto":
+                res["model"] = self.model
+            return ev
+        return ev
 
 
 class OpencodeResult:
@@ -381,7 +427,7 @@ async def _pre_run(env: dict) -> tuple[str, int | None]:
 
 
 # ── S23: model CLIs the session didn't start through control ───────────
-CLI_NAMES = {"claude", "opencode", "gemini"}
+CLI_NAMES = {"claude", "opencode", "gemini", "agy"}
 LAUNCHERS = {"node", "bun", "npm", "npx"}
 WATCH_EVERY_S = 15.0
 _own_procs: set[int] = set()   # reviewer / login processes the runner started itself
@@ -478,14 +524,13 @@ async def _run_session(sid: str, req: SessionRequest) -> None:
                 env["OPENCODE_CONFIG"] = str(cfg_file)
                 argv = opencode_argv(req.model, req.effort, req.resume_session)
             elif gemini:
-                cfg_file = Path(tmp.name) / "gemini-settings.json"
-                write_private(cfg_file, json.dumps(gemini_config(req.model, req.effort)))
-                env["GEMINI_CLI_SYSTEM_SETTINGS_PATH"] = str(cfg_file)
-                env["GEMINI_SYSTEM_MD"] = str(system_file)
-                argv = gemini_argv(req.model, req.resume_session)
+                cfg_file = Path(tmp.name) / "agy-settings.json"
+                write_private(cfg_file, json.dumps(agy_settings()))
+                argv = gemini_argv(req.model, req.effort, req.resume_session, cfg_file)
             else:
                 argv = claude_argv(req, system_file)
             oc = OpencodeResult(req.resume_session) if opencode else None
+            agy_flt = AgyFilter(req.model) if gemini else None
             proc = await asyncio.create_subprocess_exec(
                 *argv, cwd=WORKSPACE, env=env, start_new_session=True, limit=32 * 1024 * 1024,
                 stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
@@ -506,7 +551,8 @@ async def _run_session(sid: str, req: SessionRequest) -> None:
             err_task = asyncio.create_task(read_stderr())
             watch_task = asyncio.create_task(_watch_cli(sid, f, lambda: proc))
             assert proc.stdin and proc.stdout
-            proc.stdin.write(prompt.encode())
+            stdin_payload = agy_prompt_line(prompt, req.system_append, bool(req.resume_session)) if gemini else prompt.encode()
+            proc.stdin.write(stdin_payload)
             await proc.stdin.drain()
             proc.stdin.close()
             async for raw in proc.stdout:
@@ -515,7 +561,13 @@ async def _run_session(sid: str, req: SessionRequest) -> None:
                     continue
                 try:
                     ev = json.loads(line)
-                    f.write(line + b"\n")
+                    if agy_flt is not None and isinstance(ev, dict):
+                        ev = agy_flt.process(ev)
+                        if ev is None:
+                            continue
+                        f.write((json.dumps(ev) + "\n").encode())
+                    else:
+                        f.write(line + b"\n")
                     f.flush()
                     if oc is not None and isinstance(ev, dict):
                         oc.see(ev)
@@ -741,36 +793,62 @@ async def auth_login_code(req: LoginCode, x_runner_token: str | None = Header(No
 
 
 GEMINI_DIR = Path.home() / ".gemini"
-GEMINI_CREDS = GEMINI_DIR / "oauth_creds.json"
+# Where agy keeps its Google sign-in when told to use file storage (AGY_CLI_FORCE_FILE_TOKEN_STORAGE,
+# set in the image: the container has no keyring). Control reads the same path to see the agent is signed in.
+AGY_TOKEN = GEMINI_DIR / "jetski-standalone-oauth-token"
 GOOGLE_AUTH_URL_RE = re.compile(r"https://accounts\.google\.com/[^\s\x1b\x07]+")
+ANSI_RE = re.compile(r"\x1b(?:\][^\x07]*\x07|\[[0-9;?><=]*[a-zA-Z]|\([A-Z0-9])")
 
 
-def _gemini_settings() -> None:
-    """Make Gemini CLI use Google login (OAuth), trust every folder and never self-update.
+def _strip_ansi(text: str) -> str:
+    return ANSI_RE.sub("", text)
 
-    Without an auth type it refuses to start ("Please set an Auth method"); headless it also refuses
-    untrusted folders, and its auto-updater fights the pinned install. Merges into existing settings.
-    """
-    path = GEMINI_DIR / "settings.json"
+
+def _agy_logged_in() -> bool:
+    return AGY_TOKEN.exists() or bool(os.environ.get("GEMINI_API_KEY"))
+
+
+def _token_mtime() -> float | None:
     try:
-        cfg = json.loads(path.read_text())
-        if not isinstance(cfg, dict):
-            cfg = {}
-    except (OSError, ValueError):
-        cfg = {}
-    sec = cfg.setdefault("security", {})
-    sec.setdefault("auth", {})["selectedType"] = "oauth-personal"
-    sec.setdefault("folderTrust", {})["enabled"] = False
-    gen = cfg.setdefault("general", {})
-    gen["enableAutoUpdate"] = False
-    gen["enableAutoUpdateNotification"] = False
-    GEMINI_DIR.mkdir(mode=0o700, exist_ok=True)
-    path.write_text(json.dumps(cfg, indent=2) + "\n")
+        return AGY_TOKEN.stat().st_mtime
+    except OSError:
+        return None
+
+
+def _agy_usage() -> str:
+    """`agy usage` (the account's quota), shown after signing in; needs the login's egress lease."""
+    try:
+        r = subprocess.run([GEMINI, "usage"], capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
+        return (r.stdout + "\n" + r.stderr).strip()
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return str(e)
+
+
+async def _pty_read_until(fd: int, proc, timeout: float, stop_fn) -> str:
+    import select
+
+    out, deadline = b"", time.time() + timeout
+    while time.time() < deadline:
+        r, _, _ = await asyncio.to_thread(select.select, [fd], [], [], 0.3)
+        if r:
+            try:
+                chunk = os.read(fd, 4096)
+            except OSError:
+                break
+            if not chunk:
+                break
+            out += chunk
+            text = out.decode(errors="replace")
+            if stop_fn(text):
+                break
+        elif proc.returncode is not None:
+            break
+    return out.decode(errors="replace")
 
 
 @app.post("/auth/gemini/login")
 async def auth_gemini_login(x_runner_token: str | None = Header(None)):
-    """Start logging the agent in to a Google AI Pro subscription via Gemini CLI OAuth."""
+    """Start logging the agent in to a Google AI Pro subscription via Antigravity CLI (`agy`) OAuth."""
     import pty
 
     _auth(x_runner_token)
@@ -778,23 +856,34 @@ async def auth_gemini_login(x_runner_token: str | None = Header(None)):
         raise HTTPException(409, "a session is running")
     if _login.get("proc") and _login["proc"].returncode is None:
         _login["proc"].kill()
-    _gemini_settings()
+    # Signing in again: drop the stored token so `agy` shows its login menu instead of the prompt.
+    AGY_TOKEN.unlink(missing_ok=True)
     master, slave = pty.openpty()
-    # Headless (`--prompt`) Gemini CLI refuses manual OAuth, so start the interactive CLI in the pty:
-    # with NO_BROWSER=true it prints the Google sign-in URL and waits for the pasted authorization code.
+    # SSH_CONNECTION triggers agy's remote OOB Google OAuth flow (prints an auth URL & waits for a code).
+    env = {**os.environ, "SSH_CONNECTION": "127.0.0.1 12345 127.0.0.1 22", "NO_BROWSER": "true",
+           "BROWSER": "/bin/false", "TERM": "xterm-256color"}
     proc = await asyncio.create_subprocess_exec(
-        GEMINI, "--skip-trust", stdin=slave, stdout=slave, stderr=slave, cwd="/tmp", start_new_session=True,
-        env={**os.environ, "NO_BROWSER": "true", "BROWSER": "/bin/false", "TERM": "dumb", "NODE_NO_WARNINGS": "1"},
+        GEMINI, stdin=slave, stdout=slave, stderr=slave, cwd="/tmp", start_new_session=True, env=env,
     )
     os.close(slave)
     _login.update(proc=proc, fd=master, output="", kind="gemini")
-    text = await _login_read(45)
+    text = await _pty_read_until(
+        master, proc, 20,
+        lambda t: bool(GOOGLE_AUTH_URL_RE.search(t)) or "Select login method" in _strip_ansi(t) or "Google OAuth" in _strip_ansi(t),
+    )
+    if not GOOGLE_AUTH_URL_RE.search(text) and ("Select login method" in _strip_ansi(text) or "Google OAuth" in _strip_ansi(text)):
+        os.write(master, b"\r")  # pick "1. Google OAuth"
+        text += await _pty_read_until(master, proc, 25, lambda t: bool(GOOGLE_AUTH_URL_RE.search(t)))
+    if GOOGLE_AUTH_URL_RE.search(text):
+        text += await _pty_read_until(master, proc, 0.8, lambda _: False)  # drain rest of prompt frame
     _login["output"] = text
     m = GOOGLE_AUTH_URL_RE.search(text)
     if not m:
         proc.kill()
-        raise HTTPException(502, f"no sign-in link from `gemini`: {text[-500:]}")
-    return {"url": m.group(0).rstrip(".)"), "output": text[-1000:]}
+        os.close(master)
+        _login.clear()
+        raise HTTPException(502, f"no sign-in link from `agy`: {_strip_ansi(text)[-500:]}")
+    return {"url": m.group(0).rstrip(".)"), "output": _strip_ansi(text)[-1000:]}
 
 
 @app.post("/auth/gemini/login/code")
@@ -803,16 +892,16 @@ async def auth_gemini_login_code(req: LoginCode, x_runner_token: str | None = He
     proc = _login.get("proc")
     if not proc or proc.returncode is not None:
         raise HTTPException(409, "no login in progress: start again")
-    before = GEMINI_CREDS.stat().st_mtime if GEMINI_CREDS.exists() else None
+    before = _token_mtime()
     os.write(_login["fd"], req.code.strip().encode() + b"\r")
-    # The interactive CLI doesn't exit after logging in: wait for it to save fresh credentials, then stop it.
+    # The interactive CLI stays open after signing in: wait for it to save a fresh token (or say the code failed).
     text, deadline = "", time.time() + 60
     while time.time() < deadline and proc.returncode is None:
-        text += await _login_read(2)
-        if GEMINI_CREDS.exists() and GEMINI_CREDS.stat().st_mtime != before:
+        text += await _pty_read_until(_login["fd"], proc, 2, lambda t: False)
+        if _token_mtime() not in (None, before):
             await asyncio.sleep(1)  # let it finish writing
             break
-        if "Failed to authenticate" in text:  # bad/expired code: it re-prompts with a new link; start over
+        if any(err in _strip_ansi(text) for err in ("Got an error:", "token exchange failed", "invalid_grant", "Failed to authenticate")):
             break
     if proc.returncode is None:
         proc.kill()
@@ -822,8 +911,11 @@ async def auth_gemini_login_code(req: LoginCode, x_runner_token: str | None = He
             pass
     os.close(_login["fd"])
     _login.clear()
-    ok = GEMINI_CREDS.exists() and GEMINI_CREDS.stat().st_mtime != before
-    return {"ok": ok, "returncode": proc.returncode, "output": text[-1500:]}
+    out = _strip_ansi(text)
+    ok = _token_mtime() not in (None, before)
+    if ok:
+        out = (out + "\n" + await asyncio.to_thread(_agy_usage)).strip()
+    return {"ok": ok, "returncode": proc.returncode, "output": out[-1500:]}
 
 
 class SelfTestRequest(BaseModel):
@@ -847,7 +939,7 @@ REVIEWER_USER = os.environ.get("RUNNER_REVIEWER_USER", "reviewer")
 # Environment the reviewer's CLI needs; nothing else is passed (no agent token, runner token, secrets).
 REVIEWER_ENV_KEEP = ("PATH", "LANG", "TZ", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
                      "NODE_USE_ENV_PROXY", "ENABLE_CLAUDEAI_MCP_SERVERS", "DISABLE_AUTOUPDATER", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
-                     "CLAUDE_CODE_OAUTH_TOKEN")
+                     "CLAUDE_CODE_OAUTH_TOKEN", "AGY_CLI_DISABLE_AUTO_UPDATE", "AGY_CLI_FORCE_FILE_TOKEN_STORAGE")
 _reviewer_logged = False
 
 
@@ -967,12 +1059,10 @@ async def consult(req: ConsultRequest, x_runner_token: str | None = Header(None)
             env["OPENCODE_CONFIG"] = str(cfg_file)
             argv = opencode_argv(req.model, req.effort, req.resume_session)
         elif gemini:
-            cfg_file = Path(tmp.name) / "gemini-settings.json"
-            cfg_file.write_text(json.dumps(gemini_config(req.model, req.effort)))
+            cfg_file = Path(tmp.name) / "agy-settings.json"
+            cfg_file.write_text(json.dumps(agy_settings()))
             os.chmod(cfg_file, 0o644)
-            env["GEMINI_CLI_SYSTEM_SETTINGS_PATH"] = str(cfg_file)
-            env["GEMINI_SYSTEM_MD"] = str(sys_file)
-            argv = gemini_argv(req.model, req.resume_session, reviewer=True)
+            argv = gemini_argv(req.model, req.effort, req.resume_session, cfg_file, reviewer=True)
         else:
             argv = [CLAUDE, "-p", "--output-format", "stream-json", "--verbose", "--dangerously-skip-permissions", "--model", req.model,
                     "--append-system-prompt-file", str(sys_file), "--add-dir", str(WORKSPACE), "--disallowedTools", REVIEWER_DENY]
@@ -982,10 +1072,10 @@ async def consult(req: ConsultRequest, x_runner_token: str | None = Header(None)
                 argv += ["--resume", req.resume_session]
         creds = await asyncio.to_thread(_reviewer_creds_in, pw) if pw and req.runtime == "claude-code" else None
         if pw and gemini:
-            gsrc = Path.home() / ".gemini" / "oauth_creds.json"
-            if gsrc.is_file():
-                subprocess.run(_as_reviewer(pw, ["sh", "-c", 'umask 077; mkdir -p "$HOME/.gemini" && cat > "$HOME/.gemini/oauth_creds.json"']),
-                               input=gsrc.read_bytes(), check=False, timeout=30, capture_output=True)
+            # The reviewer runs as its own user: give it a copy of agy's Google sign-in.
+            if AGY_TOKEN.is_file():
+                subprocess.run(_as_reviewer(pw, ["sh", "-c", f'umask 077; mkdir -p "$HOME/.gemini" && cat > "$HOME/.gemini/{AGY_TOKEN.name}"']),
+                               input=AGY_TOKEN.read_bytes(), check=False, timeout=30, capture_output=True)
         if pw:
             argv = _as_reviewer(pw, argv, list(env))
         proc = await asyncio.create_subprocess_exec(*argv, cwd=home, env=env, start_new_session=True, limit=32 * 1024 * 1024,
@@ -994,7 +1084,8 @@ async def consult(req: ConsultRequest, x_runner_token: str | None = Header(None)
         out = {"ok": False, "text": "", "session_id": req.resume_session, "cost_usd": None, "usage": None, "model": None, "messages": []}
         try:
             assert proc.stdin and proc.stdout
-            proc.stdin.write(req.prompt.encode())
+            stdin_payload = agy_prompt_line(req.prompt, req.system_append, bool(req.resume_session)) if gemini else req.prompt.encode()
+            proc.stdin.write(stdin_payload)
             await proc.stdin.drain()
             proc.stdin.close()
 
@@ -1013,13 +1104,31 @@ async def consult(req: ConsultRequest, x_runner_token: str | None = Header(None)
                             out["messages"].append({"id": part.get("id"), "model": req.model, "usage": {"cost_usd": float(part.get("cost") or 0)}})
                         continue
                     if gemini:
-                        if ev.get("session_id"):
-                            out["session_id"] = ev["session_id"]
-                        if ev.get("type") == "init" and ev.get("model"):
-                            out["model"] = ev["model"]
-                        elif ev.get("type") == "message" and ev.get("role") == "assistant" and ev.get("content"):
-                            out["text"] = (out["text"] + ev["content"]) if ev.get("delta") else ev["content"]
-                        elif ev.get("type") == "result":
+                        kind = ev.get("event")
+                        if kind == "init":
+                            if ev.get("conversation_id"):
+                                out["session_id"] = ev["conversation_id"]
+                            init = ev.get("init") or {}
+                            out["model"] = init.get("model") or out["model"] or req.model
+                        elif kind == "step_update":
+                            su = ev.get("step_update") or {}
+                            if su.get("conversation_id"):
+                                out["session_id"] = su["conversation_id"]
+                            if su.get("step_type") == "agent_response" and su.get("text_delta"):
+                                out["text"] += su["text_delta"]
+                        elif kind == "result":
+                            res = ev.get("result") or {}
+                            if res.get("conversation_id"):
+                                out["session_id"] = res["conversation_id"]
+                            ru = res.get("usage") or {}
+                            u = {"input_tokens": int(ru.get("input_tokens") or 0),
+                                 "output_tokens": int(ru.get("output_tokens") or 0),
+                                 "cache_read_input_tokens": int(ru.get("cache_read_tokens") or 0)}
+                            m_name = res.get("model") or out["model"] or req.model
+                            out["messages"].append({"id": out["session_id"], "model": m_name, "usage": u})
+                            status = (res.get("status") or "").upper()
+                            out.update(ok=status == "SUCCESS", text=res.get("response") or res.get("error") or out["text"], usage=u, model=m_name)
+                        elif ev.get("type") == "result":  # legacy fallback
                             stats = ev.get("stats") or {}
                             u = {"input_tokens": int(stats.get("input_tokens") or 0), "output_tokens": int(stats.get("output_tokens") or 0),
                                  "cache_read_input_tokens": int(stats.get("cached") or 0)}
@@ -1076,7 +1185,6 @@ async def procs(pids: str = "", x_runner_token: str | None = Header(None)):
 async def health(x_runner_token: str | None = Header(None)):
     _auth(x_runner_token)
     creds = Path.home() / ".claude" / ".credentials.json"
-    gemini_creds = Path.home() / ".gemini" / "oauth_creds.json"
     try:
         version = subprocess.run([CLAUDE, "--version"], capture_output=True, text=True, timeout=30).stdout.strip()
     except (OSError, subprocess.TimeoutExpired) as e:
@@ -1092,7 +1200,7 @@ async def health(x_runner_token: str | None = Header(None)):
     return {"ok": True, "busy": _current is not None, "session": _current["id"] if _current else None, "runtime": RUNTIME,
             "runtime_version": version, "opencode_version": oc_version, "gemini_version": gem_version,
             "logged_in": creds.exists() or bool(os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")),
-            "gemini_logged_in": gemini_creds.exists() or bool(os.environ.get("GEMINI_API_KEY"))}
+            "gemini_logged_in": _agy_logged_in()}
 
 
 if __name__ == "__main__":

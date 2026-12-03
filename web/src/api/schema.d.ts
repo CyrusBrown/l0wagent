@@ -953,7 +953,7 @@ export interface paths {
         put?: never;
         /**
          * Add Google Provider
-         * @description Enable the Google AI Pro subscription provider (authenticated via Gemini CLI OAuth).
+         * @description Enable the Google AI Pro subscription provider (signed in through Antigravity CLI).
          */
         post: operations["add_google_provider_api_providers_google_ai_pro_post"];
         delete?: never;
@@ -973,7 +973,7 @@ export interface paths {
         put?: never;
         /**
          * Google Login Start
-         * @description Start logging the assistant's computer in to a Google AI Pro subscription via Gemini CLI OAuth.
+         * @description Start logging the assistant's computer in to a Google AI Pro subscription with Antigravity CLI's Google sign-in.
          */
         post: operations["google_login_start_api_providers_google_ai_pro_login_post"];
         delete?: never;

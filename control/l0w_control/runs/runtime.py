@@ -84,9 +84,9 @@ def _keep_lines(text: str, n: int) -> str:
 
 
 def _tool_summary(name: str, inp: dict) -> str:
-    if name.lower() == "bash":
-        return f"$ {_clip(inp.get('command', ''), TOOL_TEXT_MAX)}"
-    for key in ("file_path", "filePath", "path", "pattern", "url", "query", "description"):
+    if name.lower() in ("bash", "run_command"):
+        return f"$ {_clip(inp.get('command') or inp.get('CommandLine') or '', TOOL_TEXT_MAX)}"
+    for key in ("file_path", "filePath", "path", "Path", "TargetFile", "AbsolutePath", "DirectoryPath", "pattern", "url", "query", "description"):
         if inp.get(key):
             return f"{name} {_clip(inp[key], TOOL_TEXT_MAX)}"
     return name
@@ -229,18 +229,74 @@ class OpenCode(ClaudeCode):
 
 
 class GeminiCli(ClaudeCode):
-    """`gemini --output-format stream-json`: init, message, tool_use, tool_result, error, and
-    result (with stats.input_tokens / output_tokens / cached), one JSON object per line."""
+    """Antigravity CLI (`agy --input-format stream-json --output-format stream-json`):
+    init, step_update (agent_response / tool), and result (with usage), one JSON object per line.
+    Also keeps parsing for legacy `@google/gemini-cli` logs."""
 
     name = "gemini-cli"
-    label = "Gemini CLI"
-    capabilities = Capabilities(hooks=True, resume=True, effort=False, subagents=False)
+    label = "Antigravity CLI"
+    capabilities = Capabilities(hooks=False, resume=True, effort=True, subagents=True)
 
     def parse(self, ev: dict) -> Parsed:
         t = ev.get("type")
         if t in ("runner", "raw"):
             return super().parse(ev)
         p = Parsed()
+        # Antigravity CLI (`agy`) format: discriminated by `event` ("init" | "step_update" | "result").
+        kind = ev.get("event")
+        if kind == "init":
+            p.session_id = ev.get("conversation_id")
+            init = ev.get("init") or {}
+            model = init.get("model") or ev.get("model")
+            p.model = model
+            p.items.append(Item("model", f"Model {model or 'default'}", False, {"model": model, "session_id": p.session_id}))
+            return p
+        if kind == "step_update":
+            su = ev.get("step_update") or {}
+            p.session_id = su.get("conversation_id") or ev.get("conversation_id")
+            stype, state = su.get("step_type"), su.get("state")
+            if stype == "agent_response" and state == "DONE":
+                text = (su.get("text") or su.get("text_delta") or "").strip()
+                if text:
+                    p.items.append(Item("text", _clip(text, RESULT_MAX)))
+            elif stype == "tool" and state == "DONE":
+                info = su.get("tool_info") or {}
+                name = info.get("name") or su.get("tool_name") or "tool"
+                params = info.get("parameters") or {}
+                tid = f"step_{su.get('step_index', 0)}"
+                p.items.append(Item("tool", _tool_summary(name, params), False,
+                                    {"id": tid, "name": name,
+                                     "input": {k: _clip(v, 2000) if isinstance(v, str) else v for k, v in params.items()}}))
+                err = info.get("error")
+                out = (err.get("message") if isinstance(err, dict) else str(err)) if err else (info.get("output") or "")
+                p.tool_results.append((tid, _clip(out, 2000), bool(err)))
+            return p
+        if kind == "result":
+            res = ev.get("result") or {}
+            p.session_id = res.get("conversation_id") or ev.get("conversation_id")
+            status = (res.get("status") or "").upper()
+            ok = status == "SUCCESS"
+            ru = res.get("usage") or {}
+            usage = {
+                "input_tokens": int(ru.get("input_tokens") or 0),
+                "output_tokens": int(ru.get("output_tokens") or 0),
+                "cache_read_input_tokens": int(ru.get("cache_read_tokens") or 0),
+            }
+            if usage["input_tokens"] or usage["output_tokens"] or usage["cache_read_input_tokens"]:
+                p.usage = (f"{p.session_id or 'agy'}:{res.get('num_turns', 1)}", res.get("model") or "gemini-4-neon", usage)
+            text = (res.get("response") if ok else (res.get("error") or res.get("response"))) or status
+            p.result = {"ok": ok, "text": _keep_lines(text, RESULT_MAX), "turns": res.get("num_turns"), "cost_usd": None,
+                        "subtype": status, "usage": usage}
+            if ok:
+                p.items.append(Item("control", f"Session finished: {_clip(text, 200)}", True, {"turns": res.get("num_turns"), "usage": usage}))
+            else:
+                readable = explain_error(text, status)
+                p.result["text"] = readable
+                p.items.append(Item("error", f"Session ended with an error: {_clip(readable, 200)}", True,
+                                    {"turns": res.get("num_turns"), "usage": usage, "raw": _clip(text, RESULT_MAX), "session_end": "result"}))
+            return p
+
+        # Legacy `@google/gemini-cli` log events (kept so historical logs still render).
         if ev.get("session_id"):
             p.session_id = ev["session_id"]
         if t == "init":
@@ -259,7 +315,7 @@ class GeminiCli(ClaudeCode):
             p.tool_results.append((ev.get("tool_id") or "", _clip(ev.get("output") or "", 2000), ev.get("status") == "error"))
         elif t == "error":
             msg = ev.get("message") or "error"
-            p.items.append(Item("error", f"Gemini CLI: {explain_error(_clip(msg, 300))}", True, {"raw": _clip(msg, RESULT_MAX), "session_end": "error"}))
+            p.items.append(Item("error", f"Antigravity CLI: {explain_error(_clip(msg, 300))}", True, {"raw": _clip(msg, RESULT_MAX), "session_end": "error"}))
         elif t == "result":
             ok = ev.get("status") != "error" and not ev.get("is_error")
             stats = ev.get("stats") or {}
@@ -269,7 +325,7 @@ class GeminiCli(ClaudeCode):
                 "cache_read_input_tokens": int(stats.get("cached") or 0),
             }
             if usage["input_tokens"] or usage["output_tokens"] or usage["cache_read_input_tokens"]:
-                p.usage = (ev.get("session_id") or "gemini-result", ev.get("model") or "gemini-2.5-pro", usage)
+                p.usage = (ev.get("session_id") or "gemini-result", ev.get("model") or "gemini-4-neon", usage)
             text = ev.get("result") or ev.get("status") or ""
             p.result = {"ok": ok, "text": _keep_lines(text, RESULT_MAX), "turns": stats.get("tool_calls"), "cost_usd": None,
                         "subtype": ev.get("status"), "usage": usage}

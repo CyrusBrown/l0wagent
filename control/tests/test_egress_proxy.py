@@ -286,7 +286,7 @@ def test_read_only_request_drops_method_override_headers(eg, monkeypatch):
 
 
 def test_every_model_provider_is_gated_and_the_stacks_dont_narrow_the_list(eg, monkeypatch):
-    # Each runtime's model hosts need a lease: Claude, opencode Go and Google AI Pro (Gemini CLI).
+    # Each runtime's model hosts need a lease: Claude, opencode Go and Google AI Pro (Antigravity CLI).
     for host in ("api.anthropic.com", "opencode.ai", "cloudcode-pa.googleapis.com", "generativelanguage.googleapis.com", "oauth2.googleapis.com"):
         assert eg.is_gated(host), host
     # A compose file that sets GATED_HOSTS replaces that list (the release stack once left Google ungated).

@@ -888,7 +888,7 @@ class MockBackend(Backend):
         from ..catalog import GEMINI_CATALOG
         models = [s.ProviderModel(id=m["id"], name=m["name"], input=m["input"], output=m["output"], variants=m["variants"], enabled=True) for m in GEMINI_CATALOG[:3]]
         info = s.ProviderInfo(id="google-ai-pro", kind="google-ai-pro", label="Google AI Pro", enabled=True,
-                              status="Signed in via Google OAuth (Gemini CLI); usage tracked in the ledger at list rates.",
+                              status="Signed in with Google (Antigravity CLI); usage tracked in the ledger at list rates.",
                               usage_source="ledger", has_credential=True, runtime="gemini-cli", models=models)
         self.w.providers["google-ai-pro"] = info
         return info

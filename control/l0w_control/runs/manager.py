@@ -36,7 +36,7 @@ from typing import TYPE_CHECKING
 from ..api import schemas as s
 from ..auth import iso, parse, utcnow
 from ..backends.base import Conflict, NotFound
-from ..budgets import GOOGLE_AI_PRO, SUBSCRIPTION, UNIT, Budgets
+from ..budgets import GOOGLE_AI_PRO, GOOGLE_TOKEN, SUBSCRIPTION, UNIT, Budgets
 from ..config import Env, Settings
 from ..db import Database
 from ..live import Live
@@ -256,10 +256,10 @@ class RunManager:
     # ── starting ───────────────────────────────────────────────────────────
     async def gate(self, provider: str, bucket: str = "allowance", starting: bool = True) -> tuple[bool, str | None, s.UsageReading | None]:
         """May a run on this provider start (or keep going)? Subscription: the usage gate (the
-        sweep uses its ceiling instead of the weekly reserve). Google AI Pro: Gemini CLI OAuth
+        sweep uses its ceiling instead of the weekly reserve). Google AI Pro: Antigravity CLI's Google
         login (or USAGE_UNKNOWN_POLICY=allow). API: a key is saved."""
         if provider == GOOGLE_AI_PRO:
-            creds = self.env.agent_home / ".gemini" / "oauth_creds.json"
+            creds = self.env.agent_home / GOOGLE_TOKEN
             if not creds.exists() and str(self.settings.get("USAGE_UNKNOWN_POLICY")).lower() != "allow":
                 try:
                     h = await self.runner.health()

@@ -168,7 +168,7 @@ export function ClaudeLogin() {
   )
 }
 
-/** Sign the assistant in to Google AI Pro via Gemini CLI OAuth (or connect if already signed in). */
+/** Sign the assistant in to Google AI Pro with Antigravity CLI's Google sign-in (or connect if already signed in). */
 export function GoogleLogin({ done }: { done?: () => void }) {
   const sys = useSystem()
   const add = useAddGoogleProvider()
@@ -203,7 +203,7 @@ export function GoogleLogin({ done }: { done?: () => void }) {
       )}
       {start.error && <div className="error">{problem(start.error)}</div>}
       {add.error && <div className="error">{problem(add.error)}</div>}
-      <div className="sub" style={{ fontSize: 12.5 }}>Runs via Gemini CLI (<code>@google/gemini-cli</code>) using your Google AI Pro subscription.</div>
+      <div className="sub" style={{ fontSize: 12.5 }}>Runs via Antigravity CLI (<code>agy</code>) using your Google AI Pro subscription.</div>
     </div>
   )
 }

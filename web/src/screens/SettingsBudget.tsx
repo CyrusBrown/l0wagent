@@ -328,7 +328,7 @@ export function Budgets() {
 type AddKind = 'claude-subscription' | 'google-ai-pro' | 'anthropic-api' | 'opencode-go'
 const ADDABLE: [AddKind, string, string][] = [
   ['claude-subscription', 'Claude subscription', 'Your Pro or Max plan; the assistant signs in on its own computer. Usage comes from the weekly and 5-hour meter.'],
-  ['google-ai-pro', 'Google AI Pro', 'Your Google AI Pro subscription via Gemini CLI Google OAuth. Supports Gemini Pro, Flash, and Flash-Lite with per-provider point limits.'],
+  ['google-ai-pro', 'Google AI Pro', 'Your Google AI Pro subscription via Antigravity CLI (agy) Google OAuth. Supports Gemini 4 Hydrogen, Neon, Carbon, and Orchestrator with per-provider point limits.'],
   ['anthropic-api', 'Anthropic API key', 'Pay as you go; 1 pt per $0.10 of the runtime\'s reported cost.'],
   ['opencode-go', 'opencode Go', 'A subscription to open models, run with opencode instead of Claude Code; monthly limits.'],
 ]
@@ -376,7 +376,7 @@ export function Providers() {
           )}
           {p.kind === 'google-ai-pro' && googleRelogin && (
             <div className="stack" style={{ gap: 8, flexBasis: '100%' }}>
-              <span className="sub" style={{ fontSize: 12.5 }}>Signs the assistant's computer in to Google AI Pro via Gemini CLI OAuth.</span>
+              <span className="sub" style={{ fontSize: 12.5 }}>Signs the assistant's computer in to Google AI Pro with Antigravity CLI's Google sign-in.</span>
               {sys.data?.runner.reachable ? <GoogleLogin done={() => setGoogleRelogin(false)} /> : <span className="sub">The assistant's computer isn't reachable yet; try again when it is.</span>}
             </div>
           )}

@@ -77,7 +77,7 @@ if [ -f /workspace/system/boot.sh ]; then
   chown agent:agent /workspace/system/boot.log 2>/dev/null || true
 fi
 
-# FAKE_CLAUDE=1 (development): the runner drives fake runtimes (Claude Code, opencode, Gemini CLI), no login or usage needed.
+# FAKE_CLAUDE=1 (development): the runner drives fake runtimes (Claude Code, opencode, Antigravity CLI), no login or usage needed.
 if [ "${FAKE_CLAUDE:-0}" = "1" ]; then
   export CLAUDE_BIN=/opt/runner/fake_claude.py OPENCODE_BIN=/opt/runner/fake_opencode.py GEMINI_BIN=/opt/runner/fake_gemini.py
   echo "[entrypoint] using the fake claude, opencode and gemini"

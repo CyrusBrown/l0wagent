@@ -25,7 +25,7 @@ from .. import __version__, network
 from .. import pause as pausing
 from ..api import schemas as s
 from ..auth import Auth, iso, parse, utcnow
-from ..budgets import GOOGLE_AI_PRO, LEVELS, OPENCODE_GO, RUNTIME, SUBSCRIPTION, TIERS, Budgets
+from ..budgets import GOOGLE_AI_PRO, GOOGLE_TOKEN, LEVELS, OPENCODE_GO, RUNTIME, SUBSCRIPTION, TIERS, Budgets
 from ..chat import Chats
 from ..config import Env, Settings, advanced_view
 from ..connector import Connector
@@ -1063,7 +1063,7 @@ class SqliteBackend(Backend):
             return s.ClaudeLoginResult(ok=True, message="The assistant is logged in to Claude.")
         return s.ClaudeLoginResult(ok=False, message="The code didn't work. Start again and paste the newest code. " + (r.get("output") or "")[-300:])
 
-    # ── logging the agent in to Google AI Pro (Gemini CLI OAuth) ───────────
+    # ── logging the agent in to Google AI Pro (Antigravity CLI, Google sign-in) ───────────
     def add_google_provider(self) -> s.ProviderInfo:
         self.budgets.add_google_ai_pro()
         self._budget_changed()
@@ -1224,8 +1224,8 @@ class SqliteBackend(Backend):
                       else f"Usage unknown: {(u and u.error) or 'not read yet'}. The agent logs in to Claude on its own computer (see System).")
         elif r["kind"] == GOOGLE_AI_PRO:
             source = "ledger"
-            creds = (self.env.agent_home / ".gemini" / "oauth_creds.json").exists()
-            status = ("Signed in via Google OAuth (Gemini CLI); usage tracked in the ledger at list rates."
+            creds = (self.env.agent_home / GOOGLE_TOKEN).exists()
+            status = ("Signed in with Google (Antigravity CLI); usage tracked in the ledger at list rates."
                       if creds else "Not signed in to Google yet. Sign in with Google OAuth to run sessions on Google AI Pro.")
         elif r["kind"] == OPENCODE_GO:
             source = "ledger"

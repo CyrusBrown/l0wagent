@@ -488,13 +488,13 @@ def claude_login_code(req: s.ClaudeLoginCode, be: Be) -> s.ClaudeLoginResult:
 
 @api.post("/providers/google-ai-pro", tags=["budgets"])
 def add_google_provider(be: Be) -> s.ProviderInfo:
-    """Enable the Google AI Pro subscription provider (authenticated via Gemini CLI OAuth)."""
+    """Enable the Google AI Pro subscription provider (signed in through Antigravity CLI)."""
     return be.add_google_provider()
 
 
 @api.post("/providers/google-ai-pro/login", tags=["budgets"])
 def google_login_start(be: Be) -> s.ClaudeLoginStart:
-    """Start logging the assistant's computer in to a Google AI Pro subscription via Gemini CLI OAuth."""
+    """Start logging the assistant's computer in to a Google AI Pro subscription with Antigravity CLI's Google sign-in."""
     return be.google_login_start()
 
 

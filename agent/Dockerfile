@@ -1,5 +1,5 @@
-# The agent's computer: Debian with sudo, dev tools, Claude Code, opencode and the Gemini CLI. Its only network is
-# the internal sandbox network; the egress proxy is its only way out.
+# The agent's computer: Debian with sudo, dev tools, Claude Code, opencode and Antigravity CLI (agy).
+# Its only network is the internal sandbox network; the egress proxy is its only way out.
 FROM python:3.12-slim-bookworm
 LABEL org.opencontainers.image.source=https://github.com/CyrusBrown/l0wagent
 
@@ -7,10 +7,12 @@ LABEL org.opencontainers.image.source=https://github.com/CyrusBrown/l0wagent
 ARG CLAUDE_CODE_VERSION=stable
 # opencode (for opencode Go) is pinned: its `run --format json` events are what the adapter reads.
 ARG OPENCODE_VERSION=1.18.31
-# Gemini CLI (for Google AI Pro subscription via OAuth) is pinned: its `--output-format stream-json` events are what the adapter reads.
-ARG GEMINI_CLI_VERSION=0.71.1
-# It needs Node >= 20 and Debian's is 18, so it gets its own Node (the agent's `node` stays Debian's).
-ARG GEMINI_NODE_VERSION=22.23.5
+# Antigravity CLI (`agy`, for Google AI Pro) is pinned to one release build: its `--output-format stream-json`
+# events are what the adapter reads. Build id and sha512s come from its installer's manifests
+# (https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_<arch>.json).
+ARG AGY_BUILD=1.5.23-4790387785728000
+ARG AGY_SHA512_AMD64=cc4e39f1b45ea810ffebb0616d0d411202462429078fc95bd70ca944f6d9845c55b07c2a768107b19460aa8b7cdd83ec6894d050d43eba56dcee36414ca88397
+ARG AGY_SHA512_ARM64=88cae256113f33260a6bff218c23e69724f07d2e62a50637b0195b5082abd73e7d2189fde58ed7ee8d6014b1720e71feab529f9a3579ddc26834c3c9eeeaa4e3
 ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 PYTHONUNBUFFERED=1
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -29,18 +31,16 @@ RUN curl -fsSL https://claude.ai/install.sh | bash -s -- ${CLAUDE_CODE_VERSION} 
 RUN npm install -g --prefix /usr/local "opencode-ai@${OPENCODE_VERSION}" \
  && /usr/local/bin/opencode --version
 
-# Gemini CLI, on its own Node under /opt/gemini (for Google AI Pro subscription via Google OAuth).
-# The Node tarball is checked against nodejs.org's SHASUMS256.txt.
+# Antigravity CLI (`agy`, for Google AI Pro via Google OAuth): one native binary, checked against its sha512.
 ARG TARGETARCH
-RUN arch="$(case "${TARGETARCH:-$(dpkg --print-architecture)}" in amd64) echo x64;; arm64) echo arm64;; *) exit 1;; esac)" \
- && f="node-v${GEMINI_NODE_VERSION}-linux-${arch}.tar.xz" \
- && cd /tmp && curl -fsSLO "https://nodejs.org/dist/v${GEMINI_NODE_VERSION}/${f}" \
- && curl -fsSL "https://nodejs.org/dist/v${GEMINI_NODE_VERSION}/SHASUMS256.txt" | grep " ${f}\$" | sha256sum -c - \
- && mkdir -p /opt/gemini/node && tar -xJf "${f}" -C /opt/gemini/node --strip-components=1 && rm "${f}" \
- && PATH=/opt/gemini/node/bin:$PATH npm install -g --prefix /opt/gemini "@google/gemini-cli@${GEMINI_CLI_VERSION}" \
- && printf '#!/bin/sh\nexec /opt/gemini/node/bin/node /opt/gemini/lib/node_modules/@google/gemini-cli/bundle/gemini.js "$@"\n' > /usr/local/bin/gemini \
- && chmod 0755 /usr/local/bin/gemini \
- && /usr/local/bin/gemini --version
+RUN case "${TARGETARCH:-$(dpkg --print-architecture)}" in \
+      amd64) d=linux-x64; f=cli_linux_x64.tar.gz; sum="${AGY_SHA512_AMD64}";; \
+      arm64) d=linux-arm; f=cli_linux_arm64.tar.gz; sum="${AGY_SHA512_ARM64}";; \
+      *) exit 1;; esac \
+ && cd /tmp && curl -fsSL -o agy.tar.gz "https://storage.googleapis.com/antigravity-public/antigravity-cli/${AGY_BUILD}/${d}/${f}" \
+ && echo "${sum}  agy.tar.gz" | sha512sum -c - \
+ && tar -xzf agy.tar.gz antigravity && install -m 0755 antigravity /usr/local/bin/agy && rm -f agy.tar.gz antigravity \
+ && /usr/local/bin/agy --version
 
 RUN pip install --no-cache-dir uv \
  && python -m venv /opt/runner/venv \
@@ -73,6 +73,8 @@ RUN chmod 0755 /usr/local/bin/assistant /usr/local/bin/assistant-hook /usr/local
 ENV PATH=/home/agent/.local/bin:$PATH \
     NPM_CONFIG_PREFIX=/home/agent/.local \
     DISABLE_AUTOUPDATER=1 \
+    AGY_CLI_DISABLE_AUTO_UPDATE=true \
+    AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true \
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
     WORKSPACE=/workspace \
     RUNNER_STATE_DIR=/home/agent/.runner

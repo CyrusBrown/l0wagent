@@ -60,8 +60,10 @@ RUNTIME = {SUBSCRIPTION: "claude-code", API: "claude-code", OPENCODE_GO: "openco
 # Settings → Providers). Roles, wakeups and chats name a model directly, with an effort:
 # "opencode-go/glm-5.3/high". Defaults picked from Go's catalog (2026-11), cheapest first.
 GO_DEFAULT_MODELS = ["opencode-go/deepseek-v4.1-flash", "opencode-go/deepseek-v4-pro", "opencode-go/glm-5.3"]
-# Google AI Pro (Gemini CLI via Google OAuth): CLI model aliases & concrete model IDs.
-GEMINI_DEFAULT_MODELS = ["google-ai-pro/flash", "google-ai-pro/pro", "google-ai-pro/auto"]
+# Google AI Pro (Antigravity CLI `agy` via Google OAuth): cheapest to heaviest.
+GEMINI_DEFAULT_MODELS = ["google-ai-pro/gemini-4-hydrogen", "google-ai-pro/gemini-4-neon", "google-ai-pro/gemini-4-carbon"]
+# agy's Google sign-in in the agent's home (file token storage; the runner writes it when the owner signs in).
+GOOGLE_TOKEN = ".gemini/jetski-standalone-oauth-token"
 # Older configs and Claude-style tiers ("sonnet/medium") on Go/Gemini map by size to the enabled list.
 GO_FAMILY_INDEX = {"haiku": 0, "sonnet": 1, "opus": 2}
 EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
@@ -94,14 +96,15 @@ MODEL_PRICES = {
     "claude-haiku-5-5": (0.10, 0.50, 0.01), "claude-haiku-4": (1.0, 5.0, 0.10),
     # Google Gemini list prices, $ per million tokens (used for Google AI Pro token-to-point accounting).
     "gemini-4-carbon": (4.00, 20.0, 0.20), "gemini-4-neon": (3.00, 15.0, 0.15), "gemini-4-hydrogen": (1.50, 7.50, 0.075),
+    "gemini-pro-orchestrator-neon": (2.25, 11.25, 0.11), "gemini-pro-orchestrator": (2.75, 13.75, 0.14),
     "gemini-3.8-flash": (0.75, 3.75, 0.075), "gemini-3.5-flash-lite": (0.30, 2.50, 0.03), "gemini-3.5-flash": (0.30, 2.50, 0.075),
     "gemini-3.1-pro": (2.00, 12.0, 0.20), "gemini-3.1-flash-lite": (0.10, 0.40, 0.025),
     "gemini-3-pro": (2.00, 12.0, 0.20), "gemini-3-flash": (0.50, 3.00, 0.05),
     "gemini-2.5-pro": (1.25, 10.0, 0.31), "gemini-2.5-flash-lite": (0.10, 0.40, 0.025), "gemini-2.5-flash": (0.30, 2.50, 0.075),
-    "pro": (1.25, 10.0, 0.31), "flash-lite": (0.10, 0.40, 0.025), "flash": (0.30, 2.50, 0.075), "auto": (1.25, 10.0, 0.31),
+    "pro": (3.00, 15.0, 0.15), "flash-lite": (1.50, 7.50, 0.075), "flash": (1.50, 7.50, 0.075), "auto": (3.00, 15.0, 0.15),
 }
 FAMILY_CURRENT = {"fable": "claude-fable-5-2", "mythos": "claude-mythos-5-2", "opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5", "haiku": "claude-haiku-5-5",
-                  "gemini": "gemini-2.5-pro"}
+                  "gemini": "gemini-4-neon"}
 CACHE_WRITE_5M, CACHE_WRITE_1H = 1.25, 2.0
 
 TIERS = ["haiku/low", "sonnet/low", "sonnet/medium", "sonnet/high", "opus/low", "opus/medium", "opus/high"]
@@ -296,7 +299,7 @@ class Budgets:
                        (kind, kind, label or KEY_PROVIDERS[kind], 1, enc, json.dumps(default_config(kind)), now, now))
 
     def add_google_ai_pro(self, label: str | None = None) -> None:
-        """Create or enable the Google AI Pro provider (authenticated via Gemini CLI OAuth)."""
+        """Create or enable the Google AI Pro provider (signed in through Antigravity CLI)."""
         now = self.db.now()
         if self.db.q1("SELECT 1 FROM providers WHERE id=?", (GOOGLE_AI_PRO,)):
             self.db.ex("UPDATE providers SET label=COALESCE(?, label), enabled=1, updated_at=? WHERE id=?", (label, now, GOOGLE_AI_PRO))

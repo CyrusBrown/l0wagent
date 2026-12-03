@@ -1,14 +1,10 @@
 #!/usr/bin/env python3
-"""A stand-in for `gemini --output-format stream-json`, for development and tests.
+"""A stand-in for `agy --input-format stream-json --output-format stream-json`, for dev and tests.
 
-Runs fake_claude.py (so every scenario there works on Gemini CLI too: replies, asks,
-promote, budgets, the reviewer, jobs) and rewrites its stream-json into Gemini CLI's events:
+Runs fake_claude.py (so every scenario there works on Google AI Pro too: replies, asks, promote,
+budgets, the reviewer, jobs) and rewrites its stream-json into Antigravity CLI's events:
 
-  init · message · tool_use · tool_result · error · result (with stats.tokens)
-
-The system prompt comes from $GEMINI_SYSTEM_MD, the prompt from stdin (or -p), `-m/--model`
-maps model names to fake_claude price tiers (flash/lite -> haiku, pro -> sonnet, else opus),
-and `--resume ID` resumes a session.
+  init · step_update (agent_response / tool) · result (with usage)
 """
 
 from __future__ import annotations
@@ -19,7 +15,6 @@ import signal
 import subprocess
 import sys
 import tempfile
-import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -32,33 +27,51 @@ def arg(name: str) -> str | None:
 
 def family(model: str) -> str:
     m = model.lower()
-    if "lite" in m or "flash" in m:
+    if "hydrogen" in m or "lite" in m or "flash" in m:
         return "haiku"
-    if "ultra" in m:
+    if "carbon" in m or "ultra" in m:
         return "opus"
     return "sonnet"
 
 
+def _read_prompt() -> str:
+    p = arg("-p") or arg("--print") or arg("--prompt")
+    if p is not None:
+        return p
+    raw = sys.stdin.read()
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+            if isinstance(obj, dict) and obj.get("event") == "user":
+                content = (obj.get("message") or {}).get("content", "")
+                if isinstance(content, list):
+                    return "\n".join(b.get("text", "") for b in content if isinstance(b, dict))
+                return str(content)
+        except json.JSONDecodeError:
+            pass
+    return raw
+
+
 def main() -> int:
     if "--version" in sys.argv:
-        print("0.30.0 (fake)")
+        print("1.5.22 (fake agy)")
         return 0
-    model = arg("--model") or arg("-m") or "pro"
+    if len(sys.argv) > 1 and sys.argv[1] == "usage":
+        print("Google AI Pro (fake): ok")
+        return 0
+    model = arg("--model") or arg("-m") or "gemini-4-neon"
     fam = family(model)
-    resume = arg("--resume") or arg("-r")
-    prompt = arg("-p") or arg("--prompt")
-    if prompt is None:
-        prompt = sys.stdin.read()
-    sys_md = os.environ.get("GEMINI_SYSTEM_MD")
-    sys_text = ""
-    if sys_md and Path(sys_md).is_file():
-        sys_text = Path(sys_md).read_text()
+    resume = arg("--conversation") or arg("--resume") or arg("-r")
+    prompt = _read_prompt()
+    # agy has no system-prompt flag: the runner puts control's prompt at the top of the first message.
     with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as f:
-        f.write(sys_text)
         sys_file = f.name
     argv = [sys.executable, str(HERE / "fake_claude.py"), "-p", "--output-format", "stream-json", "--model", fam, "--append-system-prompt-file", sys_file]
     if resume:
-        argv += ["--resume", resume.removeprefix("gem_")]
+        argv += ["--resume", resume.removeprefix("agy_").removeprefix("gem_")]
     child = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, start_new_session=False)
     signal.signal(signal.SIGINT, lambda *_: child.send_signal(signal.SIGINT))
     signal.signal(signal.SIGTERM, lambda *_: child.send_signal(signal.SIGTERM))
@@ -70,10 +83,11 @@ def main() -> int:
     last_text = ""
     total_in, total_out, total_cached = 0, 0, 0
     turns = 0
+    step_idx = 0
     inited = False
+    pending_tools: dict[str, tuple[str, dict]] = {}
 
     def emit(obj: dict) -> None:
-        obj.setdefault("timestamp", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
         sys.stdout.write(json.dumps(obj) + "\n")
         sys.stdout.flush()
 
@@ -84,9 +98,10 @@ def main() -> int:
             continue
         t = ev.get("type")
         if ev.get("session_id") and not sid:
-            sid = "gem_" + ev["session_id"] if not str(ev["session_id"]).startswith("gem_") else ev["session_id"]
+            raw_sid = str(ev["session_id"])
+            sid = raw_sid if raw_sid.startswith(("agy_", "gem_")) else "agy_" + raw_sid
         if not inited and sid:
-            emit({"type": "init", "session_id": sid, "model": model})
+            emit({"event": "init", "conversation_id": sid, "init": {"cwd": os.getcwd(), "model": model, "permission_mode": "always-proceed"}})
             inited = True
         if t == "assistant":
             turns += 1
@@ -99,33 +114,55 @@ def main() -> int:
                 bt = block.get("type")
                 if bt == "text" and block.get("text"):
                     last_text = block["text"]
-                    emit({"type": "message", "role": "assistant", "content": block["text"], "delta": False})
+                    step_idx += 1
+                    emit({
+                        "event": "step_update",
+                        "step_update": {
+                            "conversation_id": sid, "step_index": step_idx, "state": "DONE",
+                            "step_type": "agent_response", "text_delta": block["text"],
+                        },
+                    })
                 elif bt == "tool_use":
-                    emit({"type": "tool_use", "tool_name": block.get("name", "bash"), "tool_id": block.get("id", ""), "parameters": block.get("input") or {}})
+                    tid = block.get("id") or f"t_{step_idx}"
+                    pending_tools[tid] = (block.get("name") or "run_command", block.get("input") or {})
         elif t == "user":
             for block in (ev.get("message") or {}).get("content") or []:
                 if isinstance(block, dict) and block.get("type") == "tool_result":
                     content = block.get("content")
                     if isinstance(content, list):
                         content = "\n".join(c.get("text", "") for c in content if isinstance(c, dict))
-                    emit({"type": "tool_result", "tool_id": block.get("tool_use_id", ""), "status": "error" if block.get("is_error") else "success", "output": content or ""})
+                    tid = block.get("tool_use_id") or ""
+                    tname, tparams = pending_tools.pop(tid, ("run_command", {}))
+                    step_idx += 1
+                    info: dict = {"name": tname, "parameters": tparams, "output": content or ""}
+                    if block.get("is_error"):
+                        info["error"] = {"type": "error", "message": content or "error"}
+                    emit({
+                        "event": "step_update",
+                        "step_update": {
+                            "conversation_id": sid, "step_index": step_idx, "state": "DONE",
+                            "step_type": "tool", "tool_name": tname, "tool_info": info,
+                        },
+                    })
         elif t == "result":
             is_err = bool(ev.get("is_error"))
             text = ev.get("result") or last_text
-            if is_err:
-                emit({"type": "error", "severity": "error", "message": text})
             emit({
-                "type": "result",
-                "status": "error" if is_err else "success",
-                "session_id": sid,
-                "model": model,
-                "result": text,
-                "stats": {
-                    "total_tokens": total_in + total_out,
-                    "input_tokens": total_in,
-                    "output_tokens": total_out,
-                    "cached": total_cached,
-                    "tool_calls": turns,
+                "event": "result",
+                "result": {
+                    "conversation_id": sid,
+                    "status": "ERROR" if is_err else "SUCCESS",
+                    "response": "" if is_err else text,
+                    "error": text if is_err else None,
+                    "model": model,
+                    "num_turns": turns,
+                    "usage": {
+                        "input_tokens": total_in,
+                        "output_tokens": total_out,
+                        "thinking_tokens": 0,
+                        "cache_read_tokens": total_cached,
+                        "total_tokens": total_in + total_out,
+                    },
                 },
             })
     rc = child.wait()

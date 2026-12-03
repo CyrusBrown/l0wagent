@@ -197,4 +197,8 @@ they may give a goal for that wakeup: it opens your brief under "Wakeup goal fro
 The owner found long single-paragraph messages hard to read. Messages render as Markdown (now with tables): use short
 paragraphs with blank lines between, a bulleted list for separate findings or numbers, a small table to compare numbers,
 and a separate **Correction:** line when you correct an earlier message. Bold only what matters most."""),
+    ("2026-12-03", "Google AI Pro runs on Antigravity CLI", """\
+Runs on Google AI Pro now use Antigravity CLI (`agy`) instead of Gemini CLI, with the Gemini 4 models (Hydrogen, Neon, Carbon)
+and the Orchestrator. agy has no separate system prompt, so on those runs control's instructions arrive at the top of your
+first message; they carry the same weight as on Claude. Its tools have their own names (for example `run_command`)."""),
 ]
