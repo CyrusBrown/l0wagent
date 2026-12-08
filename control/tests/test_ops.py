@@ -621,6 +621,32 @@ def test_back_to_stable_waits_for_the_next_release(ops, gh, monkeypatch):
     assert got["available"] is True and got["latest"] == "0.8.2" and got["notes"] == "Release notes"
 
 
+def test_edge_does_not_offer_stale_or_behind_builds(ops, gh, monkeypatch):
+    # Cached check from an older version must not be offered once control upgrades to a newer edge build.
+    monkeypatch.setattr("l0w_control.updates.__version__", f"0.8.1-edge.{EDGE_OLD[:7]}")
+    ok(channel(ops, "edge"))
+    gh["handler"] = github(head=EDGE_OLD)[0]
+    assert check(ops)["available"] is False
+
+    # Control upgrades to EDGE_NEW: stale cached EDGE_OLD is ignored, and non-forced check() refreshes immediately.
+    monkeypatch.setattr("l0w_control.updates.__version__", f"0.8.1-edge.{EDGE_NEW[:7]}")
+    assert info(ops)["available"] is False
+    gh["handler"], seen = github(head=EDGE_NEW)
+    import asyncio
+    asyncio.run(ops.be.updates.check(force=False))
+    assert any("/actions/workflows/release.yml/runs" in p for p in seen)
+    assert info(ops)["available"] is False
+
+    # If GitHub's latest finished build is actually behind our commit, do not offer a downgrade.
+    def behind_handler(request: httpx.Request) -> httpx.Response:
+        if "/compare/" in request.url.path:
+            return httpx.Response(200, json={"status": "behind", "html_url": "https://github.com/x/compare", "commits": []})
+        return github(head=EDGE_OLD)[0](request)
+
+    gh["handler"] = behind_handler
+    assert check(ops)["available"] is False
+
+
 def test_update_now_on_edge_pulls_the_edge_tag(ops, gh, monkeypatch):
     monkeypatch.setattr("l0w_control.updates.__version__", f"0.8.1-edge.{EDGE_OLD[:7]}")
     ok(channel(ops, "edge"))

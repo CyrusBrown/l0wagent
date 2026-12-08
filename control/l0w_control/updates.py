@@ -110,9 +110,9 @@ class Updates:
         cached = self._cached()
         channel = self.channel()
         fresh = cached.get("checked_at") and parse(cached["checked_at"]) > utcnow() - CHECK_EVERY  # type: ignore[operator]
-        if not force and fresh and cached.get("channel", "stable") == channel:
+        if not force and fresh and cached.get("channel", "stable") == channel and cached.get("checked_for") == __version__:
             return cached
-        result: dict = {"checked_at": iso(utcnow()), "channel": channel, "latest": None, "notes": None, "url": None, "error": None}
+        result: dict = {"checked_at": iso(utcnow()), "checked_for": __version__, "channel": channel, "latest": None, "notes": None, "url": None, "error": None}
         try:
             async with httpx.AsyncClient(timeout=15, headers={"Accept": "application/vnd.github+json", "User-Agent": "l0wagent-update-check"}) as c:
                 r = await c.get(RELEASES_URL)
@@ -149,6 +149,9 @@ class Updates:
         if r.status_code != 200:
             return
         data = r.json()
+        if data.get("status") in ("behind", "identical"):
+            result["behind"] = True
+            return
         subjects = [((x.get("commit") or {}).get("message") or "").split("\n", 1)[0] for x in data.get("commits") or []]
         subjects = [x for x in reversed(subjects) if x][:NOTES_COMMITS]
         if subjects:
@@ -163,12 +166,12 @@ class Updates:
     def info(self) -> s.UpdateInfo:
         c = self._cached()
         channel = self.channel()
-        if c.get("channel", "stable") != channel:  # the owner just switched: nothing to offer until the next check
-            c = {k: v for k, v in c.items() if k not in ("latest", "notes", "url")}
+        if c.get("channel", "stable") != channel or (channel == "edge" and c.get("checked_for") != __version__):
+            c = {k: v for k, v in c.items() if k not in ("latest", "notes", "url", "behind")}
         if channel == "edge":
-            # An edge build is newer unless it's this one; a release moves to edge; a development build never does.
+            # An edge build is newer unless it's this one (or behind it); a release moves to edge; a development build never does.
             new, here = edge_sha(c.get("latest")), edge_sha(__version__)
-            available = bool(new) and (not here.startswith(new) and not new.startswith(here) if here else _release(__version__))
+            available = bool(new) and not c.get("behind") and (not here.startswith(new) and not new.startswith(here) if here else _release(__version__))
         else:
             cur, latest = _ver(__version__), _ver(c.get("latest"))
             available = bool(cur and latest and latest > cur)
