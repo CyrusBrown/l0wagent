@@ -46,7 +46,9 @@ SCRUB = [("messages", "body"), ("run_events", "raw_json"), ("timeline_items", "t
          ("extensions", "last_error"), ("extension_kv", "value_json"), ("extension_cards", "title"), ("extension_cards", "data_json"),
          ("extension_cards", "resolution_json"), ("friends", "display_name"), ("friends", "presence_json"), ("friend_requests", "note"), ("friend_requests", "error"),
          ("friend_codes", "label"), ("peer_outbox", "error"), ("peer_wakes", "reason"),
-         ("service_calls", "method"), ("service_calls", "args_json"), ("service_calls", "result_json")]
+         ("service_calls", "method"), ("service_calls", "args_json"), ("service_calls", "result_json"),
+         ("workspace_docs", "title"), ("workspace_docs", "body"),
+         ("reminders", "text"), ("runs", "brief_text"), ("runs", "system_text")]
 
 
 def forms(value: str) -> list[str]:

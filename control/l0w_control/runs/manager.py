@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING
 
 from ..api import schemas as s
 from ..auth import iso, parse, utcnow
-from ..backends.base import Conflict, NotFound
+from ..backends.base import BadRequest, Conflict, NotFound
 from ..budgets import GOOGLE_AI_PRO, GOOGLE_TOKEN, SUBSCRIPTION, UNIT, Budgets
 from ..config import Env, Settings
 from ..db import Database
@@ -64,6 +64,9 @@ PROMPTS = Path(__file__).parent.parent / "prompts"
 ACTIVE = ("starting", "running")
 CLAIM_UNCLOSED = "The run ended before this was closed."
 NUDGE_MARK = "Nudged to carry on"
+WRAPUP_MARK = "Asked it to wrap up memory"
+WRAPUP_MIN_TOOLS = 5
+WRAPUP_MIN_PTS = 2.0
 
 
 def run_model(db: Database, row: dict) -> s.Run:
@@ -102,6 +105,9 @@ class RunManager:
         self.fire = lambda event, data: None         # extensions' event hooks
         self.ext_prompt = lambda slot: ""            # extensions' prompt fragments, by slot
         self.reviewer = None         # reviewer.Reviewer, attached by the backend
+        self.storage = None          # files.Storage, attached by the backend (read-only /workspace access)
+        self.workspace_index = None  # workspace_index.WorkspaceIndex, attached by the backend
+        self.jobs = None             # jobs.Jobs, attached by the backend (dead-job checks)
         self.tasks: dict[int, asyncio.Task] = {}
         self._bg: set[asyncio.Task] = set()
         self._start_lock = asyncio.Lock()
@@ -401,6 +407,9 @@ class RunManager:
         since = self._since_last_run(run_id)
         if since:
             brief += "\n\n## Since your last run\n\n" + since
+        mem = self._memory_bootstrap(run["kind"])
+        if mem:
+            brief += "\n\n## Your memory (from /workspace)\n\n" + mem
         if run["routine_id"]:
             r = self.db.q1("SELECT name, prompt FROM routines WHERE id=?", (run["routine_id"],))
             if r:
@@ -422,6 +431,9 @@ class RunManager:
             brief += "\n\n## Claims still open from earlier runs\n\n" + "\n".join(f"- thread #{c.thread_id} “{c.thread_title}”: {c.plan}" for c in claims[:cap])
             if len(claims) > cap:
                 brief += f"\n- {len(claims) - cap} more open claims: close the finished ones with `assistant claim done N \"result\"` and they'll show here"
+        proj_ctx = self._project_docs_section(run, claims)
+        if proj_ctx:
+            brief += "\n\n## Active project context\n\n" + proj_ctx
         waiting = self.conv.inbox_entries(True, [])
         if waiting:
             brief += "\n\n## Waiting on the owner\n\n" + "\n".join(self._waiting_line(e) for e in waiting[:cap])
@@ -443,6 +455,10 @@ class RunManager:
                 brief += f"{len(news) - len(shown)} older entries not shown here: `assistant news`\n\n"
             brief += "\n\n".join(f"### {n['date']}: {n['title']}\n\n{n['body']}" for n in shown)
             self.db.ex(f"UPDATE harness_news SET shown_in_run_id=? WHERE id IN ({','.join('?' * len(news))})", (run_id, *[n["id"] for n in news]))
+        self.db.ex(
+            "UPDATE runs SET brief_text=?, system_text=? WHERE id=?",
+            ((self.vault.redact(brief) or "")[:200_000], (self.vault.redact(system) or "")[:200_000], run_id),
+        )
         self.timeline(run_id, Item("control", f"Brief: {len(brief):,} characters (system prompt {len(system):,})", False, {"brief_chars": len(brief), "system_chars": len(system)}))
         return brief, system
 
@@ -453,6 +469,118 @@ class RunManager:
         body = " ".join((text or "").split())
         body = body[:100] + ("…" if len(body) > 100 else "")
         return f"- {e.kind} #{e.id}{where}: {body}, asked {_ago(e.at)}"
+
+    def _read_mem_file(self, rel: str, max_chars: int) -> str | None:
+        if self.storage is None:
+            return None
+        try:
+            raw = self.storage.read("workspace", rel, limit=256 * 1024)
+        except (BadRequest, NotFound, OSError):
+            return None
+        if b"\x00" in raw[:4096]:
+            return None
+        text = (self.vault.redact(raw.decode("utf-8", errors="replace")) or "").strip()
+        if not text:
+            return None
+        if len(text) > max_chars:
+            text = text[:max_chars].rstrip() + f"\n… [truncated; read /workspace/{rel} for the rest]"
+        return text
+
+    def _list_mem_md(self, folder: str) -> list[str]:
+        if self.storage is None:
+            return []
+        try:
+            entries = self.storage.list("workspace", folder)
+        except (BadRequest, NotFound, OSError):
+            return []
+        return sorted(
+            e.name for e in entries
+            if not e.dir and not e.symlink and e.name.lower().endswith(".md") and e.name.lower() != "readme.md"
+        )
+
+    def _memory_bootstrap(self, kind: str) -> str:
+        """Compact, size-capped snapshot of shared /workspace memory injected into every run's brief,
+        so Claude Code, OpenCode and Antigravity CLI all start with the same long-term context."""
+        if self.storage is None:
+            return ""
+        reply = kind == "reply"
+        specs = (("knowledge/user.md", 1000), ("knowledge/INDEX.md", 1500)) if reply else (
+            ("NOW.md", 2500), ("knowledge/user.md", 2000), ("knowledge/INDEX.md", 2500),
+        )
+        parts: list[str] = []
+        for rel, cap in specs:
+            body = self._read_mem_file(rel, cap)
+            if body:
+                parts.append(f"### {rel}\n\n{body}")
+        if not reply:
+            projs = self._list_mem_md("projects")
+            if projs:
+                shown = ", ".join(f"`projects/{p}`" for p in projs[:15])
+                more = f" (+{len(projs) - 15} more)" if len(projs) > 15 else ""
+                parts.append(f"**Project docs:** {shown}{more}")
+            decs = self._list_mem_md("decisions")
+            if decs:
+                shown = ", ".join(f"`decisions/{d}`" for d in decs[-5:])
+                parts.append(f"**Recent decisions:** {shown}")
+        out = "\n\n".join(parts)
+        limit = 2800 if reply else 8000
+        return out if len(out) <= limit else out[:limit].rstrip() + "\n… [memory snapshot capped; use `assistant memory` or `assistant search`]"
+
+    def _project_docs_section(self, run: dict, claims: list) -> str:
+        """Project-aware briefs (#20): auto-include /workspace/projects/<slug>.md for projects
+        relevant to this run's thread, open claims, goal, or wakeup reason."""
+        if self.storage is None:
+            return ""
+        slugs: list[str] = []
+
+        def add(slug: str | None) -> None:
+            if slug and slug not in slugs:
+                slugs.append(slug)
+
+        if run.get("thread_id"):
+            row = self.db.q1("SELECT p.slug FROM threads t JOIN projects p ON p.id=t.project_id WHERE t.id=?", (run["thread_id"],))
+            if row:
+                add(row["slug"])
+        for c in claims[:10]:
+            row = self.db.q1("SELECT p.slug FROM threads t JOIN projects p ON p.id=t.project_id WHERE t.id=?", (c.thread_id,))
+            if row:
+                add(row["slug"])
+        hay = " ".join(str(x or "") for x in (run.get("goal"), run.get("why_detail"))).lower()
+        if run.get("wakeup_id"):
+            w = self.db.q1("SELECT note FROM wakeups WHERE id=?", (run["wakeup_id"],))
+            if w and w["note"]:
+                hay += " " + w["note"].lower()
+        if hay.strip():
+            for p in self.db.q("SELECT slug, name FROM projects WHERE status != 'archived'"):
+                if p["slug"].lower() in hay or (len(p["name"]) >= 4 and p["name"].lower() in hay):
+                    add(p["slug"])
+        if not slugs:
+            return ""
+        parts: list[str] = []
+        total = 0
+        for slug in slugs[:3]:
+            row = self.db.q1("SELECT doc_path FROM projects WHERE slug=?", (slug,))
+            candidates = []
+            if row and row["doc_path"]:
+                dp = str(row["doc_path"]).strip()
+                if dp.startswith("/workspace/"):
+                    candidates.append(dp[len("/workspace/"):])
+                elif not dp.startswith("/"):
+                    candidates.append(dp)
+            candidates.append(f"projects/{slug}.md")
+            body, used_rel = None, None
+            for rel in candidates:
+                body = self._read_mem_file(rel, 2000)
+                if body:
+                    used_rel = rel
+                    break
+            if body and used_rel:
+                block = f"### {used_rel}\n\n{body}"
+                if total + len(block) > 5200 and parts:
+                    break
+                parts.append(block)
+                total += len(block)
+        return "\n\n".join(parts)
 
     def _since_last_run(self, run_id: int) -> str:
         """What control knows about the previous run, for the brief: how it ended and why, its last
@@ -495,6 +623,15 @@ class RunManager:
             if data.get("volume") == "workspace" and files:
                 more = f" (+{len(files) - 10} more)" if len(files) > 10 else ""
                 lines.append("- Files it changed without committing (control's safety-net commit saved them): " + ", ".join(files[:10]) + more)
+        lost_jobs = self.db.q("SELECT * FROM jobs WHERE status='lost' AND ended_at>=? ORDER BY id DESC LIMIT 5", (prev["started_at"],))
+        for j in lost_jobs:
+            tail = ""
+            if self.jobs is not None and j.get("log_path"):
+                raw_tail = (self.jobs._tail(j["log_path"]) or "").strip()
+                if raw_tail:
+                    snippet = " | ".join(ln.strip() for ln in raw_tail.splitlines()[-4:] if ln.strip())[:300]
+                    tail = f" — last log: `{snippet}`"
+            lines.append(f"- Background job died without finishing: job #{j['id']} “{j['label']}” (pid {j['pid']}){tail}")
         return "\n".join(lines)
 
     def _mcp_servers(self) -> list[dict]:
@@ -519,6 +656,13 @@ class RunManager:
         elif resume:
             prompt, system = adapter.interrupted_prompt(reason or "restart"), self._system(run)
         else:
+            if self.jobs is not None:
+                pids = self.jobs.running_pids()
+                if pids:
+                    try:
+                        self.jobs.mark_lost(await self.runner.procs(pids))
+                    except RunnerError:
+                        pass
             prompt, system = self._prompt(run_id)
         env = {**self.vault.env(run_id), **self.budgets.provider_env(pid)}
         payload = adapter.session_request(run_id=run_id, prompt=prompt, system=system, tier=run["tier"], resume_session=resume, env=env,  # type: ignore[index]
@@ -612,6 +756,8 @@ class RunManager:
                 if state == "exited" and ok and await self._hold(run_id, sess):
                     continue
                 if state == "exited" and ok and gate in ("off", "silent") and await self._nudge(run_id, sess, result):
+                    continue
+                if state == "exited" and ok and await self._wrapup_check(run_id, sess, result):
                     continue
                 break
             await self._finish(run_id, end_state, last_result)
@@ -805,6 +951,76 @@ class RunManager:
             return False
         return True
 
+    def _memory_touched(self, run_id: int, run: dict) -> bool:
+        """True if NOW.md or any journal/ file was modified since this run started (on disk or via tool calls)."""
+        started = parse(run["started_at"])
+        start_ts = started.timestamp() - 1.0 if started else 0.0
+        if self.storage is not None:
+            try:
+                if self.storage.stat("workspace", "NOW.md").st_mtime >= start_ts:
+                    return True
+            except (BadRequest, NotFound, OSError):
+                pass
+            try:
+                stack = ["journal"]
+                while stack:
+                    folder = stack.pop()
+                    for e in self.storage.list("workspace", folder):
+                        if e.symlink:
+                            continue
+                        rel = f"{folder}/{e.name}"
+                        if e.dir:
+                            stack.append(rel)
+                        elif e.name.lower().endswith(".md") and (e.mtime or 0.0) >= start_ts:
+                            return True
+            except (BadRequest, NotFound, OSError):
+                pass
+        for row in self.db.q("SELECT text, data_json FROM timeline_items WHERE run_id=? AND kind='tool'", (run_id,)):
+            low = (row["text"] or "").lower()
+            if "now.md" in low or "journal/" in low:
+                try:
+                    name = (json.loads(row["data_json"] or "{}").get("name") or "").lower()
+                except ValueError:
+                    name = ""
+                if name in ("write", "edit", "multiedit", "write_file", "edit_file", "bash", "run_command", "apply_patch"):
+                    return True
+        return False
+
+    async def _wrapup_check(self, run_id: int, sess: Session, result: dict | None) -> bool:
+        """When a substantive wakeup ends cleanly without updating NOW.md or journal/, resume it
+        once to flush durable facts and handoff state so the next provider/run inherits them."""
+        if not self.settings.get("WRAPUP_CHECK"):
+            return False
+        run = self.db.q1("SELECT * FROM runs WHERE id=?", (run_id,))
+        assert run
+        if run["kind"] == "reply" or run["bucket"] == "reply" or run["stop_requested_at"] or not sess.runtime_session:
+            return False
+        if self.db.q1("SELECT 1 FROM timeline_items WHERE run_id=? AND kind='control' AND text LIKE ? LIMIT 1", (run_id, WRAPUP_MARK + "%")):
+            return False
+        tools = int(self.db.q1("SELECT COUNT(*) AS n FROM timeline_items WHERE run_id=? AND kind='tool'", (run_id,))["n"])
+        used = self.budgets.run_pts(run_id)
+        if tools < WRAPUP_MIN_TOOLS and used < WRAPUP_MIN_PTS:
+            return False
+        if run["budget"] and (run["budget"] - used) <= 1.0:
+            return False
+        if run["deadline"] and parse(run["deadline"]) <= utcnow() + timedelta(minutes=3):  # type: ignore[operator]
+            return False
+        if self._memory_touched(run_id, run):
+            return False
+        self.timeline(run_id, Item("control", f"{WRAPUP_MARK}: NOW.md and journal/ were not updated", True))
+        prompt = (
+            "[control] Before this wakeup ends: you haven't updated NOW.md or today's journal entry in /workspace yet. "
+            "Take a moment to (1) save any durable facts, decisions or owner preferences with `assistant memory save`, "
+            "(2) add a short section to today's `journal/YYYY/MM-DD.md`, and (3) rewrite `NOW.md` with what's in flight, "
+            "next, and waiting on the owner. Then finish."
+        )
+        try:
+            await self._start_session(run_id, resume=sess.runtime_session, prompt=prompt)
+        except RunnerError as e:
+            self.timeline(run_id, Item("error", f"Couldn't resume for the memory wrap-up: {e}", True))
+            return False
+        return True
+
     async def _hold(self, run_id: int, sess: Session) -> bool:
         """Hold a run open for the owner's reply if it reached out during the session (a
         message or an open ask). If the owner responds in time, resume the same
@@ -885,6 +1101,11 @@ class RunManager:
             self.timeline(run_id, Item("control", "Memory commit skipped: the agent computer is setting up. The next run's commit includes any changes.", False))
         except RunnerError as e:
             self.timeline(run_id, Item("error", f"Couldn't save the agent's memory folder to git ({e}). The next run tries again.", False, {"raw": str(e)}))
+        if self.workspace_index is not None:
+            try:
+                self.workspace_index.sync(force=True)
+            except Exception:  # noqa: BLE001
+                log.exception("workspace index sync failed")
         used = self.budgets.run_pts(run_id)
         if (run["provider"] or SUBSCRIPTION) == SUBSCRIPTION and run["usage_start_pct"] is not None:
             try:

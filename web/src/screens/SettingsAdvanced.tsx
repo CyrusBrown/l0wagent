@@ -2,6 +2,7 @@ import { useState } from 'react'
 import type { S } from '../api/client'
 import { problem, useAdvancedSettings, useSetAdvancedSettings } from '../api/queries'
 import { NumberField, Row, Saved, Switch, TextField } from '../components/settings'
+import { Select } from '../components/Select'
 
 /** Settings → Advanced: tuning knobs without a screen of their own, saved as they change. */
 export function Advanced() {
@@ -39,6 +40,10 @@ export function Advanced() {
                   {(s.kind === 'int' || s.kind === 'float') && (
                     <NumberField label={s.label} value={Number(s.value)} min={s.min ?? -1e15} max={s.max ?? undefined} step={s.kind === 'int' ? 1 : 0.1}
                       suffix={s.unit ?? undefined} onCommit={(v) => put(s.key, s.kind === 'int' ? Math.round(v) : v)} />
+                  )}
+                  {s.kind === 'choice' && (
+                    <Select variant="input" label={s.label} value={String(s.value)}
+                      options={(s.choices ?? []).map((c) => ({ value: c, label: c[0].toUpperCase() + c.slice(1) }))} onChange={(v) => put(s.key, v)} />
                   )}
                   {s.kind === 'str' && <TextField label={s.label} value={String(s.value ?? '')} format={(v) => v} parse={(t) => t} onCommit={(v) => put(s.key, v)} />}
                 </Row>

@@ -63,42 +63,55 @@ Hub services (the owner's hub offers some, each with its own on/off switch; ever
 Budget and your wakeup plan (you plan, control enforces the owner's limits):
   assistant budget                       what's left this period, your limits, a suggested pace, your plan
   assistant wake plan                    your planned wakeups (same as `budget`)
-  assistant wake at TIME --budget N --reason "…" [--tier sonnet/medium] [--note FILE|-]
+  assistant wake at TIME --budget N --reason "…" [--tier sonnet/medium] [--note FILE|-] [--if SCRIPT]
                                          TIME is the owner's local time, e.g. 2026-11-20T02:00;
-                                         --note: a note to yourself that opens that wakeup's brief
+                                         --note: a note to yourself that opens that wakeup's brief;
+                                         --if: script in /workspace run with no model first (non-zero skips the wakeup)
   assistant wake note ID FILE|-          set (or, with an empty file, clear) a planned wakeup's note
   assistant wake plan --replace FILE|-   replace your planned wakeups; one per line: TIME BUDGET TIER REASON…
                                          (or a JSON list of {at, budget, tier, reason, note}); all-or-nothing.
                                          A wakeup whose time stays the same keeps its note
   assistant wake cancel ID
+  assistant remind at TIME "text" [--thread N]   zero-cost scheduled reminder posted to the owner at TIME (no model tokens)
+  assistant remind list  ·  assistant remind cancel ID
   assistant promote --budget N --reason "…"   Reply-now runs: ask to become a full run on the allowance
   assistant routine list
   assistant routine propose "Name" (--weekly "Mon 09:00" | --daily 09:00 | --before-reset 6) --budget N
                             [--tier T] --prompt FILE|- [--reason …]   the owner approves (it adds spend)
 
 Long jobs (never wait on them: register, chain, carry on):
-  assistant job start "label" [--pid N] [--log /work/…/x.log] [--expect 2h] [--dont-interrupt]
+  assistant job start "label" [--pid N] [--log /work/…/x.log] [--expect 2h] [--dont-interrupt] [--wake-when-done]
   assistant job progress ID "text"  ·  assistant job done ID ["note"] [--failed]  ·  assistant job list [--all]
 
 The reviewer (if your brief says it's on):
   assistant reviewer start "task"  ·  ask "question"  ·  done "what changed, how it was checked"
                                          blocks until it answers (a few minutes at most)
 
+Memory (shared /workspace memory across all providers; also searchable via `assistant search`):
+  assistant memory list                  list knowledge notes (knowledge/INDEX.md + any unindexed files)
+  assistant memory read SLUG             read /workspace/knowledge/<slug>.md
+  assistant memory save SLUG [--summary "…"] [--status verified|assumed] [--source "…"] [--append] TEXT|-
+                                         write or append a dated note and keep knowledge/INDEX.md in sync
+  assistant memory search "query"        search all markdown/text files in /workspace (multi-word, instant)
+
 Other:
+  assistant can                          what this run can use right now: secrets, MCP tools, egress rules, extensions, limits
   assistant secret list | get NAME | env  secrets the owner gave you (also in your environment)
   assistant ext [NAME [CMD [key=value … | -]]]  commands from the owner's extensions (no args: list them)
-  assistant search "query" [--kind thread|message|project|run]
+  assistant search "query" [--kind thread|message|project|run|file]
   assistant link thread N | project SLUG | run N | file VOLUME/PATH     a typed link for messages
 """
 
 import argparse
 import json
 import os
+import re
 import shlex
 import sys
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 CONTROL = os.environ.get("CONTROL_URL", "http://control:8000").rstrip("/")
 TOKEN = os.environ.get("AGENT_API_TOKEN", "")
@@ -266,6 +279,138 @@ def plan_items(raw: str) -> list[dict]:
     return items
 
 
+MEM_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,79}$")
+MEM_EXTS = {".md", ".markdown", ".txt", ".rst", ".org"}
+MEM_SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", ".pytest_cache", ".ruff_cache"}
+MEM_STOPWORDS = {
+    "the", "and", "for", "with", "that", "this", "from", "have", "will", "your", "about", "into",
+    "over", "when", "then", "than", "also", "notes", "note", "info", "data", "file", "files", "setup",
+    "config", "settings", "updated", "status", "verified", "assumed", "source", "last", "update",
+}
+
+
+def _mem_keywords(text: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z0-9]{3,}", text.lower()) if w not in MEM_STOPWORDS}
+
+
+def _find_similar_notes(kdir: Path, slug: str, summary: str | None, body: str) -> list[str]:
+    """Detect closely related existing knowledge/*.md notes to discourage fragmented duplicates."""
+    if not kdir.is_dir():
+        return []
+    mine = _mem_keywords(f"{slug.replace('-', ' ').replace('_', ' ')} {summary or ''} {body[:600]}")
+    if not mine:
+        return []
+    slug_parts = {p for p in re.split(r"[-_]+", slug) if len(p) >= 3}
+    hits: list[tuple[int, str]] = []
+    for p in sorted(kdir.glob("*.md")):
+        if p.name in ("INDEX.md", "user.md", "machine.md", f"{slug}.md") or p.is_symlink():
+            continue
+        try:
+            head = p.read_text(encoding="utf-8", errors="replace")[:800]
+        except OSError:
+            continue
+        other_stem = p.stem.lower()
+        other_kw = _mem_keywords(f"{other_stem.replace('-', ' ').replace('_', ' ')} {head}")
+        overlap = len(mine & other_kw)
+        stem_hit = any(sp in other_stem for sp in slug_parts)
+        if overlap >= 2 or (stem_hit and overlap >= 1):
+            hits.append((overlap + (2 if stem_hit else 0), p.name))
+    hits.sort(key=lambda x: (-x[0], x[1]))
+    return [name for _, name in hits[:3]]
+
+
+def _workspace_dir() -> Path:
+    return Path(os.environ.get("WORKSPACE", "/workspace"))
+
+
+def _clean_slug(raw: str) -> str:
+    slug = raw.strip().lower()
+    if slug.endswith(".md"):
+        slug = slug[:-3]
+    if slug == "index" or not MEM_SLUG_RE.match(slug):
+        sys.exit(f"bad memory slug {raw!r} (use lowercase letters, digits, '-' or '_', e.g. 'server-backups')")
+    return slug
+
+
+def _atomic_write(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(content, encoding="utf-8")
+    tmp.replace(path)
+
+
+def _update_knowledge_index(kdir: Path, slug: str, summary: str | None, status: str, today: str) -> None:
+    idx = kdir / "INDEX.md"
+    lines = idx.read_text(encoding="utf-8", errors="replace").splitlines() if idx.is_file() else [
+        "# Knowledge index", "", "(one line per note: what it covers, when last verified)",
+    ]
+    prefix = f"- `{slug}.md`:"
+    date_tag = f"Last verified: {today}." if status == "verified" else f"Assumed ({today})."
+    found = False
+    out: list[str] = []
+    for ln in lines:
+        if ln.lstrip().startswith(prefix):
+            found = True
+            if summary:
+                desc = summary.strip().rstrip(".") + "."
+            else:
+                old = ln.split(":", 1)[1].strip()
+                desc = re.sub(r"\s*(Last verified:|Assumed\s*\().*$", "", old).strip() or f"{slug}."
+                if not desc.endswith("."):
+                    desc += "."
+            out.append(f"{prefix} {desc} {date_tag}")
+        else:
+            out.append(ln)
+    if not found:
+        if not summary:
+            sys.exit("--summary is required when creating a new memory note")
+        desc = summary.strip().rstrip(".") + "."
+        out.append(f"{prefix} {desc} {date_tag}")
+    _atomic_write(idx, "\n".join(out).rstrip() + "\n")
+
+
+def _memory_search(query: str, limit: int = 20) -> list[tuple[str, int, str]]:
+    tokens = [t.lower() for t in query.split() if t]
+    if not tokens:
+        return []
+    root = _workspace_dir()
+    if not root.is_dir():
+        return []
+    hits: list[tuple[float, str, int, str]] = []
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        dirnames[:] = sorted(d for d in dirnames if d not in MEM_SKIP_DIRS and not d.startswith("."))
+        for fname in sorted(filenames):
+            if os.path.splitext(fname)[1].lower() not in MEM_EXTS:
+                continue
+            fpath = Path(dirpath) / fname
+            if fpath.is_symlink():
+                continue
+            try:
+                st = fpath.stat()
+                if st.st_size <= 0 or st.st_size > 256 * 1024:
+                    continue
+                raw = fpath.read_bytes()
+            except OSError:
+                continue
+            if b"\x00" in raw[:4096]:
+                continue
+            rel = fpath.relative_to(root).as_posix()
+            body = raw.decode("utf-8", errors="replace")
+            hay = (rel + "\n" + body).lower()
+            if not all(t in hay for t in tokens):
+                continue
+            line_no, snippet = 1, ""
+            for i, ln in enumerate(body.splitlines(), 1):
+                low = ln.lower()
+                if any(t in low for t in tokens):
+                    line_no = i
+                    snippet = ln.strip()[:160]
+                    break
+            hits.append((st.st_mtime, rel, line_no, snippet))
+    hits.sort(key=lambda x: x[0], reverse=True)
+    return [(rel, ln, snip) for _, rel, ln, snip in hits[:limit]]
+
+
 def main() -> None:
     p = argparse.ArgumentParser(prog="assistant", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -401,11 +546,21 @@ def main() -> None:
     wka.add_argument("--tier")
     wka.add_argument("--reason", "-r", required=True)
     wka.add_argument("--note", metavar="FILE", help="a note to yourself that opens that wakeup's brief ('-' reads stdin)")
+    wka.add_argument("--if", dest="check_script", metavar="SCRIPT", help="script in /workspace run before waking (non-zero skips wakeup)")
     wkn = wks.add_parser("note")
     wkn.add_argument("id", type=int)
     wkn.add_argument("file", help="'-' reads stdin; an empty file clears the note")
     wkc = wks.add_parser("cancel")
     wkc.add_argument("id", type=int)
+    rm = sub.add_parser("remind", help="at TIME \"text\" [--thread N] | list | cancel ID")
+    rms = rm.add_subparsers(dest="rmcmd", required=True)
+    rma = rms.add_parser("at")
+    rma.add_argument("time")
+    rma.add_argument("text", nargs="+")
+    rma.add_argument("--thread", "-t", type=int)
+    rms.add_parser("list")
+    rmc = rms.add_parser("cancel")
+    rmc.add_argument("id", type=int)
     pm = sub.add_parser("promote", help="ask to turn this Reply-now run into a full run")
     pm.add_argument("--budget", "-b", type=float, required=True)
     pm.add_argument("--reason", "-r", required=True)
@@ -431,6 +586,7 @@ def main() -> None:
     jst.add_argument("--log")
     jst.add_argument("--expect", help="e.g. 2h, 30m")
     jst.add_argument("--dont-interrupt", action="store_true")
+    jst.add_argument("--wake-when-done", action="store_true", help="schedule a wakeup automatically when this job ends")
     jpg = jbs.add_parser("progress")
     jpg.add_argument("id", type=int)
     jpg.add_argument("text", nargs="+")
@@ -444,10 +600,26 @@ def main() -> None:
     rv.add_argument("kind", choices=["start", "ask", "done"])
     rv.add_argument("text", nargs="+")
 
+    sub.add_parser("can", help="what this run can use right now (secrets, MCP tools, egress, extensions, limits)")
     sc = sub.add_parser("secret", help="list | get NAME | env")
     sc.add_argument("action", choices=["list", "get", "env"])
     sc.add_argument("name", nargs="?")
-    se = sub.add_parser("search", help="search threads, messages, projects and runs")
+    mm = sub.add_parser("memory", help="list | read SLUG | save SLUG … | search QUERY")
+    mmsub = mm.add_subparsers(dest="mcmd", required=True)
+    mmsub.add_parser("list")
+    mmr = mmsub.add_parser("read")
+    mmr.add_argument("slug")
+    mms = mmsub.add_parser("save")
+    mms.add_argument("slug")
+    mms.add_argument("--summary", "-s", help="one-line description for knowledge/INDEX.md")
+    mms.add_argument("--status", choices=["verified", "assumed"], default="verified")
+    mms.add_argument("--source", help="where this fact came from (e.g. thread #4, command output)")
+    mms.add_argument("--append", "-a", action="store_true", help="append a dated update instead of replacing")
+    mms.add_argument("body", nargs="+", help="note text (or '-' for stdin)")
+    mmq = mmsub.add_parser("search")
+    mmq.add_argument("query")
+    mmq.add_argument("-n", "--limit", type=int, default=20)
+    se = sub.add_parser("search", help="search threads, messages, projects, runs and /workspace memory")
     se.add_argument("query")
     se.add_argument("--kind")
     lk = sub.add_parser("link", help="print a typed link")
@@ -617,6 +789,8 @@ def main() -> None:
         else:
             call("DELETE", f"/shelf/{a.id}")
             print(f"removed shelf item #{a.id}")
+    elif a.cmd == "can":
+        print(call("GET", "/can")["text"])
     elif a.cmd == "secret":
         if a.action == "list":
             rows = call("GET", "/secrets")
@@ -628,6 +802,58 @@ def main() -> None:
             for name in names:
                 r = call("GET", f"/secrets/{name}")
                 print(r["value"] if a.action == "get" else f"export {r['name']}={shlex.quote(r['value'])}")
+    elif a.cmd == "memory":
+        kdir = _workspace_dir() / "knowledge"
+        if a.mcmd == "list":
+            idx = kdir / "INDEX.md"
+            idx_text = idx.read_text(encoding="utf-8", errors="replace").strip() if idx.is_file() else ""
+            if idx_text:
+                print(idx_text)
+            if kdir.is_dir():
+                indexed = set(re.findall(r"`([A-Za-z0-9_.-]+\.md)`", idx_text))
+                extras = sorted(p.name for p in kdir.glob("*.md") if p.name != "INDEX.md" and p.name not in indexed)
+                if extras:
+                    print("\nUnindexed files in knowledge/:\n" + "\n".join(f"- `{n}`" for n in extras))
+            elif not idx_text:
+                print("No knowledge notes yet.")
+        elif a.mcmd == "read":
+            slug = _clean_slug(a.slug)
+            path = kdir / f"{slug}.md"
+            if not path.is_file():
+                sys.exit(f"no memory note /workspace/knowledge/{slug}.md (run `assistant memory list`)")
+            print(path.read_text(encoding="utf-8", errors="replace").rstrip())
+        elif a.mcmd == "save":
+            slug = _clean_slug(a.slug)
+            body = text(a.body).strip()
+            if not body:
+                sys.exit("empty note body")
+            today = time.strftime("%Y-%m-%d")
+            path = kdir / f"{slug}.md"
+            kdir.mkdir(parents=True, exist_ok=True)
+            if a.append and path.is_file():
+                prev = path.read_text(encoding="utf-8", errors="replace").rstrip()
+                meta = f"Source: {a.source.strip()} · Status: {a.status}\n\n" if a.source else f"Status: {a.status}\n\n"
+                content = f"{prev}\n\n## Update ({today})\n\n{meta}{body}\n"
+            else:
+                meta_lines = [f"- **Updated:** {today}", f"- **Status:** {a.status}"]
+                if a.source:
+                    meta_lines.append(f"- **Source:** {a.source.strip()}")
+                if body.startswith("# "):
+                    first, _, rest = body.partition("\n")
+                    content = f"{first.strip()}\n\n" + "\n".join(meta_lines) + "\n\n" + rest.lstrip() + "\n"
+                else:
+                    heading = slug.replace("-", " ").replace("_", " ").capitalize()
+                    content = f"# {heading}\n\n" + "\n".join(meta_lines) + "\n\n" + body + "\n"
+            is_new = not path.is_file()
+            similar = _find_similar_notes(kdir, slug, a.summary, body) if is_new else []
+            _update_knowledge_index(kdir, slug, a.summary, a.status, today)
+            _atomic_write(path, content)
+            print(f"saved {path} and updated {kdir / 'INDEX.md'}")
+            if similar:
+                print(f"Note: related existing notes found ({', '.join(similar)}) — consider consolidating with `--append` if they overlap.")
+        elif a.mcmd == "search":
+            rows = _memory_search(a.query, max(1, min(a.limit, 100)))
+            print("\n".join(f"{rel}:{ln}  {snip}" for rel, ln, snip in rows) or "Nothing found in /workspace.")
     elif a.cmd == "search":
         rows = call("GET", "/search" + q({"q": a.query, "kind": a.kind}))
         print("\n".join(f"{h['kind']:<8} {h['title']}  {h['link']}" + (f"\n         {h['snippet']}" if h.get("snippet") else "") for h in rows) or "Nothing found.")
@@ -681,8 +907,10 @@ def main() -> None:
     elif a.cmd == "wake":
         if a.wcmd == "at":
             note = read_arg_file(a.note) if a.note else None
-            r = call("POST", "/wake", {"at": a.time, "budget": a.budget, "provider": a.provider, "tier": a.tier, "reason": a.reason, "note": note})
-            print(f"planned wakeup #{r['id']}: {r['at']} UTC, {r['budget']:g} pts, {r['provider']} · {r['tier']}" + (" (with your note)" if r.get("note") else ""))
+            r = call("POST", "/wake", {"at": a.time, "budget": a.budget, "provider": a.provider, "tier": a.tier, "reason": a.reason,
+                                       "note": note, "check_script": a.check_script})
+            extra = (" (with your note)" if r.get("note") else "") + (f" (if {r['check_script']})" if r.get("check_script") else "")
+            print(f"planned wakeup #{r['id']}: {r['at']} UTC, {r['budget']:g} pts, {r['provider']} · {r['tier']}{extra}")
         elif a.wcmd == "note":
             r = call("PATCH", f"/wake/{a.id}", {"note": read_arg_file(a.file)})
             print(f"wakeup #{a.id}: " + ("note saved" if r.get("note") else "note cleared"))
@@ -694,6 +922,17 @@ def main() -> None:
             print(call("PUT", "/wake", {"items": plan_items(raw)})["text"])
         else:
             print(call("GET", "/wake")["text"])
+    elif a.cmd == "remind":
+        if a.rmcmd == "at":
+            r = call("POST", "/reminders", {"at": a.time, "text": text(a.text), "thread": a.thread, "run_id": run_id()})
+            where = f" in thread #{r['thread_id']}" if r.get("thread_id") else " in Reminders"
+            print(f"reminder #{r['id']} scheduled for {r['at_local']}{where} (zero tokens)")
+        elif a.rmcmd == "list":
+            rows = call("GET", "/reminders")
+            print("\n".join(f"#{r['id']:<4} {r['at_local']:<17} {r['text']}" + (f"  [thread #{r['thread_id']}]" if r.get("thread_id") else "") for r in rows) or "No pending reminders.")
+        else:
+            call("DELETE", f"/reminders/{a.id}")
+            print(f"reminder #{a.id} cancelled")
     elif a.cmd == "promote":
         r = call("POST", "/promote", {"budget": a.budget, "reason": a.reason, "run_id": run_id()})
         print(f"promote request #{r['id']} filed (+{r['budget']:g} pts). The owner decides; `assistant wait` for it "
@@ -719,8 +958,9 @@ def main() -> None:
         if a.jcmd == "start":
             log = os.path.abspath(a.log) if a.log else None
             r = call("POST", "/jobs", {"label": a.label, "pid": a.pid, "log": log, "expect_minutes": duration_minutes(a.expect), "dont_interrupt": a.dont_interrupt,
-                                        "run_id": run_id()})
-            print(f"job #{r['id']} registered. End its command with: assistant job done {r['id']}; assistant notify \"…\"")
+                                        "wake_when_done": a.wake_when_done, "run_id": run_id()})
+            wake = " (will wake you when done)" if r.get("wake_when_done") else ""
+            print(f"job #{r['id']} registered{wake}. End its command with: assistant job done {r['id']}; assistant notify \"…\"")
         elif a.jcmd == "progress":
             call("PATCH", f"/jobs/{a.id}", {"progress": text(a.text)})
             print(f"job #{a.id} updated")

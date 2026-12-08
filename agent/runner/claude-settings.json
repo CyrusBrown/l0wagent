@@ -11,7 +11,32 @@
           }
         ]
       }
+    ],
+    "PreCompact": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/local/bin/assistant-hook",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/local/bin/assistant-hook",
+            "timeout": 10
+          }
+        ]
+      }
     ]
   },
-  "disableClaudeAiConnectors": true
+  "disableClaudeAiConnectors": true,
+  "autoMemoryEnabled": false
 }

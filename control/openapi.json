@@ -9271,7 +9271,8 @@
               "int",
               "float",
               "bool",
-              "str"
+              "str",
+              "choice"
             ],
             "title": "Kind"
           },
@@ -9313,6 +9314,21 @@
               }
             ],
             "title": "Unit"
+          },
+          "choices": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Choices",
+            "description": "kind 'choice': the values allowed."
           }
         },
         "additionalProperties": false,
@@ -14403,6 +14419,11 @@
             "type": "boolean",
             "title": "Dont Interrupt"
           },
+          "wake_when_done": {
+            "type": "boolean",
+            "title": "Wake When Done",
+            "default": false
+          },
           "status": {
             "type": "string",
             "enum": [
@@ -17644,6 +17665,30 @@
               }
             ],
             "title": "Level"
+          },
+          "brief_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Brief Text",
+            "description": "The redacted wakeup brief sent to the assistant."
+          },
+          "system_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "System Text",
+            "description": "The redacted system prompt sent to the assistant."
           }
         },
         "additionalProperties": false,
@@ -19289,6 +19334,28 @@
           "open_asks": {
             "type": "integer",
             "title": "Open Asks"
+          },
+          "auto_reply": {
+            "type": "string",
+            "enum": [
+              "off",
+              "on",
+              "until"
+            ],
+            "title": "Auto Reply",
+            "default": "off"
+          },
+          "auto_reply_until": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auto Reply Until"
           }
         },
         "additionalProperties": false,
@@ -19482,6 +19549,37 @@
               }
             ],
             "title": "Pinned"
+          },
+          "auto_reply": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "off",
+                  "on",
+                  "until"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auto Reply",
+            "description": "Auto-start Reply now on owner messages: off, on, or until (+auto_reply_hours)."
+          },
+          "auto_reply_hours": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 168.0,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auto Reply Hours",
+            "description": "With auto_reply='until': hours from now (default 1)."
           }
         },
         "additionalProperties": false,
@@ -19881,7 +19979,7 @@
           "available": {
             "type": "boolean",
             "title": "Available",
-            "description": "A newer stable release exists. Apply it with ./l0w update on the server."
+            "description": "Something newer exists on the channel: a newer release (stable), or a newer build of main (edge). Apply it with Update now or ./l0w update on the server."
           },
           "notes": {
             "anyOf": [
@@ -19893,7 +19991,7 @@
               }
             ],
             "title": "Notes",
-            "description": "The release notes (Markdown) when an update is available."
+            "description": "The release notes, or on edge the commits since this build (Markdown), when an update is available."
           },
           "url": {
             "anyOf": [
@@ -20388,6 +20486,18 @@
             ],
             "title": "Note",
             "description": "The assistant's note to itself for this wakeup; it opens the wakeup's brief."
+          },
+          "check_script": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Check Script",
+            "description": "Optional script in /workspace run before waking (non-zero skips the wakeup)."
           }
         },
         "additionalProperties": false,

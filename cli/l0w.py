@@ -487,6 +487,7 @@ def cmd_update(a) -> None:
         print("Added the ops container's tokens to .env. (The web UI can't update this install until you run ./l0w ops enable-updates.)")
     if a.version:
         env["L0W_VERSION"] = a.version.lstrip("v")
+        env["L0W_CHANNEL"] = "edge" if env["L0W_VERSION"] == "edge" else "stable"
         write_env(env)
         print(f"Pinned to {env['L0W_VERSION']} in .env.")
     try:

@@ -247,6 +247,11 @@ class MockBackend(Backend):
             if data["project"] and data["project"] not in self.w.projects:
                 raise NotFound(f"project {data['project']}")
             t.project = data.pop("project") or None
+        hours = data.pop("auto_reply_hours", None)
+        if "auto_reply" in data and data["auto_reply"] is not None:
+            mode = data.pop("auto_reply")
+            t.auto_reply = mode
+            t.auto_reply_until = (datetime.now(UTC) + timedelta(hours=float(hours or 1.0))) if mode == "until" else None
         for k, v in data.items():
             if v is not None:
                 setattr(t, k, v)

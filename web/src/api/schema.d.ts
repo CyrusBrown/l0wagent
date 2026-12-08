@@ -2865,7 +2865,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "int" | "float" | "bool" | "str";
+            kind: "int" | "float" | "bool" | "str" | "choice";
             /** Value */
             value: unknown;
             /** Default */
@@ -2876,6 +2876,11 @@ export interface components {
             max?: number | null;
             /** Unit */
             unit?: string | null;
+            /**
+             * Choices
+             * @description kind 'choice': the values allowed.
+             */
+            choices?: string[] | null;
         };
         /** AdvancedSettingsUpdate */
         AdvancedSettingsUpdate: {
@@ -4895,6 +4900,11 @@ export interface components {
             /** Dont Interrupt */
             dont_interrupt: boolean;
             /**
+             * Wake When Done
+             * @default false
+             */
+            wake_when_done?: boolean;
+            /**
              * Status
              * @enum {string}
              */
@@ -6162,6 +6172,16 @@ export interface components {
             reviewer_mode: "off" | "advisor" | "monitor" | "gate";
             /** Level */
             level: string | null;
+            /**
+             * Brief Text
+             * @description The redacted wakeup brief sent to the assistant.
+             */
+            brief_text?: string | null;
+            /**
+             * System Text
+             * @description The redacted system prompt sent to the assistant.
+             */
+            system_text?: string | null;
         };
         /** RunStart */
         RunStart: {
@@ -6815,6 +6835,14 @@ export interface components {
             unread: number;
             /** Open Asks */
             open_asks: number;
+            /**
+             * Auto Reply
+             * @default off
+             * @enum {string}
+             */
+            auto_reply?: "off" | "on" | "until";
+            /** Auto Reply Until */
+            auto_reply_until?: string | null;
         };
         /** ThreadCreate */
         ThreadCreate: {
@@ -6859,6 +6887,16 @@ export interface components {
             status?: ("open" | "archived") | null;
             /** Pinned */
             pinned?: boolean | null;
+            /**
+             * Auto Reply
+             * @description Auto-start Reply now on owner messages: off, on, or until (+auto_reply_hours).
+             */
+            auto_reply?: ("off" | "on" | "until") | null;
+            /**
+             * Auto Reply Hours
+             * @description With auto_reply='until': hours from now (default 1).
+             */
+            auto_reply_hours?: number | null;
         };
         /** ThreadRef */
         ThreadRef: {
@@ -7021,12 +7059,12 @@ export interface components {
             latest: string | null;
             /**
              * Available
-             * @description A newer stable release exists. Apply it with ./l0w update on the server.
+             * @description Something newer exists on the channel: a newer release (stable), or a newer build of main (edge). Apply it with Update now or ./l0w update on the server.
              */
             available: boolean;
             /**
              * Notes
-             * @description The release notes (Markdown) when an update is available.
+             * @description The release notes, or on edge the commits since this build (Markdown), when an update is available.
              */
             notes: string | null;
             /** Url */
@@ -7203,6 +7241,11 @@ export interface components {
              * @description The assistant's note to itself for this wakeup; it opens the wakeup's brief.
              */
             note?: string | null;
+            /**
+             * Check Script
+             * @description Optional script in /workspace run before waking (non-zero skips the wakeup).
+             */
+            check_script?: string | null;
         };
         /**
          * WakeupCreate

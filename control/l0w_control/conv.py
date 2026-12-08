@@ -25,7 +25,7 @@ from l0wproto.consts import MAX_FILES
 from pydantic import BaseModel
 
 from .api import schemas as s
-from .auth import iso, parse
+from .auth import iso, parse, utcnow
 from .backends.base import BadRequest, Conflict, NotFound
 from .config import SPECS, Settings, cast, check_range
 from .db import Database
@@ -89,6 +89,7 @@ class Conversations:
         self.on_peer_delivered: Callable[[int | None, list[str]], None] | None = None
         self.on_nonpeer_post: Callable[[int | None], None] | None = None
         self.storage: Any = None  # files.Storage, set by the backend: the agent's volumes, read without following symlinks
+        self.workspace_index: Any = None  # workspace_index.WorkspaceIndex, set by the backend
         self.on_assistant_peer_message: Callable[[int, int], None] | None = None
         # Set by the backend: applies an approved wake request (payload, run_id) -> result; see friends.py.
         self.apply_wake: Callable[[dict], dict] | None = None
@@ -176,9 +177,14 @@ class Conversations:
         if c.get("last_sender") is not None:
             who = {"owner": "You: ", "chat": "Chat: ", "system": ""}.get(c["last_sender"], "")
             preview = (who + " ".join(c["last_body"].split()))[:PREVIEW]
+        mode = row.get("auto_reply") or "off"
+        until = parse(row.get("auto_reply_until"))
+        if mode == "until" and until and until <= utcnow():
+            mode, until = "off", None
         return s.Thread(id=row["id"], project=row.get("project"), title=row["title"], type=row["type"], status=row["status"], created_by=row["created_by"],
                         pinned=bool(row["pinned"]), created_at=parse(row["created_at"]), last_activity_at=parse(row["updated_at"]),  # type: ignore[arg-type]
-                        last_message_preview=preview, unread=c.get("unread", 0), open_asks=c.get("open_asks", 0))
+                        last_message_preview=preview, unread=c.get("unread", 0), open_asks=c.get("open_asks", 0),
+                        auto_reply=mode, auto_reply_until=until)  # type: ignore[arg-type]
 
     def thread(self, thread_id: int) -> s.Thread:
         return self.thread_model(self._thread_row(thread_id))
@@ -404,6 +410,18 @@ class Conversations:
             sets["archived_at"] = self.db.now() if fields["status"] == "archived" else None
         if fields.get("pinned") is not None:
             sets["pinned"] = int(fields["pinned"])
+        if fields.get("auto_reply") is not None:
+            if row["type"] == "peer":
+                raise BadRequest("peer_thread", "Auto-reply isn't available on peer threads.")
+            mode = fields["auto_reply"]
+            if mode not in ("off", "on", "until"):
+                raise BadRequest("bad_auto_reply", "auto_reply is off, on or until.")
+            sets["auto_reply"] = mode
+            if mode == "until":
+                hours = float(fields.get("auto_reply_hours") or 1.0)
+                sets["auto_reply_until"] = iso(utcnow() + timedelta(hours=max(0.05, min(hours, 168.0))))
+            else:
+                sets["auto_reply_until"] = None
         if sets:
             self.db.ex(f"UPDATE threads SET {', '.join(f'{k}=?' for k in sets)} WHERE id=?", (*sets.values(), thread_id))
             self._touch_thread(thread_id)
@@ -1015,33 +1033,95 @@ class Conversations:
         return "\n\n".join(f"#{m['id']} {who.get(m['sender'], m['sender'])} ({m['created_at']}):\n{m['body'].strip()}{attached(m)}" for m in rows) or "(no messages yet)"
 
     # ── search ─────────────────────────────────────────────────────────────
+    @staticmethod
+    def _search_terms(q: str) -> tuple[str | None, list[str], list[str]]:
+        """Parse a search query into (fts5_match, like_terms, highlight_terms).
+        Multi-word queries match all words in any order (AND-ed quoted trigrams + LIKE for <3-char
+        tokens), while treating FTS syntax (OR, NEAR, *) and wildcards as literal data."""
+        if not q:
+            return None, [], []
+        if q != q.strip() or not any(c.isspace() for c in q):
+            if len(q) >= 3:
+                return '"' + q.replace('"', '""') + '"', [], [q]
+            return None, [q], [q]
+        tokens = [t for t in q.split() if t]
+        long_t = [t for t in tokens if len(t) >= 3]
+        short_t = [t for t in tokens if len(t) < 3]
+        fts = " AND ".join('"' + t.replace('"', '""') + '"' for t in long_t) if long_t else None
+        return fts, short_t, [q, *tokens]
+
+    @staticmethod
+    def _like_pattern(term: str) -> str:
+        return "%" + term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
+    @staticmethod
+    def _snippet(text: str, terms: list[str], before: int = 40, after: int = 100) -> str:
+        low = text.lower()
+        idx = -1
+        for t in terms:
+            i = low.find(t.lower())
+            if i != -1:
+                idx = i
+                break
+        if idx < 0:
+            clean = " ".join(text.split())
+            return clean[: before + after] + ("…" if len(clean) > before + after else "")
+        return ("…" if idx > before else "") + text[max(0, idx - before): idx + after].replace("\n", " ") + "…"
+
     def search(self, q: str, kind: str | None, project: str | None, since: str | None) -> list[s.SearchHit]:
-        like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-        # FTS5 (trigram: case-insensitive substring) for text of 3+ characters; shorter queries use LIKE.
-        fts = '"' + q.replace('"', '""') + '"' if len(q) >= 3 else None
+        fts, short_terms, hi_terms = self._search_terms(q)
+        all_terms = [q] if (q != q.strip() or not any(c.isspace() for c in q)) else [t for t in q.split() if t]
         hits: list[s.SearchHit] = []
+
+        def where_for(fts_table: str, rowid_col: str, cols: tuple[str, ...]) -> tuple[str, tuple[Any, ...]]:
+            clauses: list[str] = []
+            params: list[Any] = []
+            if fts:
+                clauses.append(f"{rowid_col} IN (SELECT rowid FROM {fts_table} WHERE {fts_table} MATCH ?)")
+                params.append(fts)
+            for t in short_terms:
+                pat = self._like_pattern(t)
+                clauses.append("(" + " OR ".join(f"{c} LIKE ? ESCAPE '\\'" for c in cols) + ")")
+                params.extend([pat] * len(cols))
+            if not clauses:
+                pat = self._like_pattern(q)
+                clauses.append("(" + " OR ".join(f"{c} LIKE ? ESCAPE '\\'" for c in cols) + ")")
+                params.extend([pat] * len(cols))
+            return " AND ".join(clauses), tuple(params)
+
         if kind in (None, "project"):
-            for r in self.db.q("SELECT * FROM projects WHERE name LIKE ? ESCAPE '\\' OR summary LIKE ? ESCAPE '\\' OR slug LIKE ? ESCAPE '\\' LIMIT 20", (like, like, like)):
-                hits.append(s.SearchHit(kind="project", title=r["name"], snippet=r["summary"] or None, link=f"l0wagent://project/{r['slug']}", project=r["slug"], at=parse(r["updated_at"])))
+            clauses = ["(name LIKE ? ESCAPE '\\' OR summary LIKE ? ESCAPE '\\' OR slug LIKE ? ESCAPE '\\')" for _ in all_terms]
+            params = [p for t in all_terms for p in (self._like_pattern(t),) * 3]
+            if clauses:
+                for r in self.db.q(f"SELECT * FROM projects WHERE {' AND '.join(clauses)} LIMIT 20", tuple(params)):
+                    hits.append(s.SearchHit(kind="project", title=r["name"], snippet=r["summary"] or None,
+                                            link=f"l0wagent://project/{r['slug']}", project=r["slug"], at=parse(r["updated_at"])))
         if kind in (None, "thread"):
-            where, params = ("t.id IN (SELECT rowid FROM threads_fts WHERE threads_fts MATCH ?)", (fts,)) if fts else ("t.title LIKE ? ESCAPE '\\'", (like,))
+            where, params = where_for("threads_fts", "t.id", ("t.title",))
             for r in self.db.q(f"SELECT t.*, p.slug AS project FROM threads t LEFT JOIN projects p ON p.id=t.project_id WHERE {where} ORDER BY t.updated_at DESC LIMIT 30", params):
                 hits.append(s.SearchHit(kind="thread", title=r["title"], snippet="archived" if r["status"] == "archived" else None, link=f"l0wagent://thread/{r['id']}",
                                         project=r["project"], at=parse(r["updated_at"])))
         if kind in (None, "message"):
-            where, params = ("m.id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)", (fts,)) if fts else ("m.body LIKE ? ESCAPE '\\'", (like,))
+            where, params = where_for("messages_fts", "m.id", ("m.body",))
             for r in self.db.q("SELECT m.*, t.title, p.slug AS project FROM messages m JOIN threads t ON t.id=m.thread_id LEFT JOIN projects p ON p.id=t.project_id "
                                f"WHERE {where} ORDER BY m.id DESC LIMIT 40", params):
-                i = r["body"].lower().find(q.lower())
-                snippet = ("…" if i > 40 else "") + r["body"][max(0, i - 40): i + 80].replace("\n", " ") + "…"
-                hits.append(s.SearchHit(kind="message", title=r["title"], snippet=snippet, link=f"l0wagent://thread/{r['thread_id']}#m{r['id']}",
+                hits.append(s.SearchHit(kind="message", title=r["title"], snippet=self._snippet(r["body"], hi_terms), link=f"l0wagent://thread/{r['thread_id']}#m{r['id']}",
                                         project=r["project"], at=parse(r["created_at"])))
         if kind in (None, "run"):
-            where, params = (("id IN (SELECT rowid FROM runs_fts WHERE runs_fts MATCH ?)", (fts,)) if fts else
-                             ("description LIKE ? ESCAPE '\\' OR now_sentence LIKE ? ESCAPE '\\' OR result LIKE ? ESCAPE '\\'", (like, like, like)))
+            where, params = where_for("runs_fts", "id", ("description", "now_sentence", "result"))
             for r in self.db.q(f"SELECT * FROM runs WHERE {where} ORDER BY id DESC LIMIT 20", params):
                 hits.append(s.SearchHit(kind="run", title=f"#{r['id']} {r['description'] or r['why']}", snippet=r["now_sentence"] or r["status"],
                                         link=f"l0wagent://run/{r['id']}", project=None, at=parse(r["started_at"])))
+        if kind in (None, "file") and self.workspace_index is not None:
+            self.workspace_index.sync()
+            where, params = where_for("workspace_fts", "id", ("path", "title", "body"))
+            for r in self.db.q(f"SELECT * FROM workspace_docs WHERE {where} ORDER BY mtime DESC LIMIT 30", params):
+                hits.append(s.SearchHit(
+                    kind="file", title=r["title"], snippet=self._snippet(r["body"], hi_terms),
+                    link=f"l0wagent://file/workspace/{r['path']}",
+                    project=self.workspace_index.doc_project(r["path"]),
+                    at=self.workspace_index.doc_time(float(r["mtime"])),
+                ))
         return [h for h in hits if (project is None or h.project == project) and (since is None or (h.at is not None and h.at.date().isoformat() >= since))]
 
 

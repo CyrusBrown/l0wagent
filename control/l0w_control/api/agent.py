@@ -10,6 +10,9 @@ Not part of the owner's OpenAPI contract (the CLI is its only client).
 
 from __future__ import annotations
 
+import asyncio
+import json
+from collections import Counter
 from datetime import datetime
 from typing import TYPE_CHECKING
 
@@ -128,6 +131,164 @@ def notify(body: Notify, request: Request) -> dict:
 
 
 _note_nudged: dict[int, datetime] = {}  # run → when the hook last reminded it to leave a note
+_wrapup_warned: dict[int, set[str]] = {}  # run → warnings already sent ("budget", "deadline")
+_loop_nudged: dict[tuple[int, str], datetime] = {}  # (run, kind) → last loop alert time
+_LOOP_IGNORE_PREFIXES = ("$ assistant status", "$ assistant note", "$ assistant inbox", "$ assistant budget")
+
+
+def _wrapup_warning(be: SqliteBackend, run_id: int) -> str | None:
+    """Warn the agent once via the post-tool hook when WRAPUP_WARN_PCT of budget is spent or
+    <= WRAPUP_WARN_MINUTES remain before the deadline, so it flushes memory before stop."""
+    run = be.db.q1("SELECT kind, budget, used, started_at, deadline, stop_requested_at FROM runs WHERE id=?", (run_id,))
+    if not run or run["kind"] == "reply" or run["stop_requested_at"]:
+        return None
+    sent = _wrapup_warned.setdefault(run_id, set())
+    parts: list[str] = []
+    budget = float(run["budget"] or 0)
+    used = float(run["used"] or 0)
+    warn_pct = float(be.settings.get("WRAPUP_WARN_PCT"))
+    if warn_pct > 0 and budget > 0 and "budget" not in sent and used >= budget * (warn_pct / 100.0):
+        sent.add("budget")
+        pct = min(99, int(round(used / budget * 100)))
+        be.runs_mgr.timeline(run_id, Item("control", f"Warned it to wrap up memory ({used:.1f} of {budget:g} pts used)", False))
+        parts.append(
+            f"Heads up: you've used {used:.1f} of {budget:g} pts (~{pct}% of this run's budget). "
+            "Start wrapping up soon: save any durable facts with `assistant memory save`, update NOW.md, "
+            "and write today's journal section before control stops the run."
+        )
+    warn_min = float(be.settings.get("WRAPUP_WARN_MINUTES"))
+    if warn_min > 0 and run["deadline"] and "deadline" not in sent:
+        now = utcnow()
+        started = parse(run["started_at"])
+        deadline = parse(run["deadline"])
+        if started and deadline and (deadline - started).total_seconds() >= warn_min * 2 * 60:
+            left_s = (deadline - now).total_seconds()
+            if 0 < left_s <= warn_min * 60:
+                sent.add("deadline")
+                mins = max(1, int(round(left_s / 60)))
+                be.runs_mgr.timeline(run_id, Item("control", f"Warned it to wrap up memory (~{mins} min before deadline)", False))
+                parts.append(
+                    f"Heads up: about {mins} min left before this run's deadline. "
+                    "Start wrapping up soon: save any durable facts with `assistant memory save`, update NOW.md, "
+                    "and write today's journal section."
+                )
+    return "\n\n".join(parts) if parts else None
+
+
+def _loop_warning(be: SqliteBackend, run_id: int) -> str | None:
+    """Loop & stall detector (#14): checks recent tool calls, error streaks, oversized outputs,
+    and budget spent with no progress. Fires via the hook and optionally nudges the reviewer."""
+    if not be.settings.get("LOOP_DETECT_ON"):
+        return None
+    run = be.db.q1("SELECT kind, budget, used, stop_requested_at FROM runs WHERE id=?", (run_id,))
+    if not run or run["kind"] == "reply" or run["stop_requested_at"]:
+        return None
+    now = utcnow()
+    cooldown_s = float(be.settings.get("LOOP_COOLDOWN_MINUTES")) * 60
+
+    def ready(kind: str) -> bool:
+        prev = _loop_nudged.get((run_id, kind))
+        return prev is None or (now - prev).total_seconds() >= cooldown_s
+
+    def mark(kind: str, summary: str) -> None:
+        _loop_nudged[(run_id, kind)] = now
+        be.runs_mgr.timeline(run_id, Item("control", summary, True, {"loop_kind": kind}))
+
+    alerts: list[str] = []
+    win = max(2, int(be.settings.get("LOOP_WINDOW_TOOLS")))
+    rep_lim = max(2, int(be.settings.get("LOOP_REPEAT_COUNT")))
+    err_lim = max(2, int(be.settings.get("LOOP_CONSECUTIVE_ERRORS")))
+    tools = be.db.q("SELECT id, text, data_json FROM timeline_items WHERE run_id=? AND kind='tool' ORDER BY id DESC LIMIT ?", (run_id, max(win, err_lim)))
+
+    # 1. Repeated identical tool calls within window.
+    if len(tools) >= rep_lim and ready("repeat"):
+        keys: list[str] = []
+        for t in tools[:win]:
+            txt = (t["text"] or "").strip()
+            if not txt or txt.startswith(_LOOP_IGNORE_PREFIXES):
+                continue
+            keys.append(txt)
+        if keys:
+            top_txt, top_n = Counter(keys).most_common(1)[0]
+            if top_n >= rep_lim:
+                mark("repeat", f"Loop alert: repeated `{top_txt[:100]}` {top_n} times in last {win} tool calls")
+                alerts.append(
+                    f"Loop alert: you ran `{top_txt[:140]}` {top_n} times in your last {win} tool calls. "
+                    "Stop repeating the same step — diagnose why it isn't working, try a different approach, or ask the reviewer (`assistant reviewer ask`)."
+                )
+
+    # 2. Consecutive tool errors.
+    if len(tools) >= err_lim and ready("errors"):
+        streak = 0
+        for t in tools[:err_lim]:
+            try:
+                is_err = bool(json.loads(t["data_json"] or "{}").get("is_error"))
+            except ValueError:
+                is_err = False
+            if is_err:
+                streak += 1
+            else:
+                break
+        if streak >= err_lim:
+            mark("errors", f"Stall alert: {streak} consecutive tool errors")
+            alerts.append(
+                f"Stall alert: your last {streak} tool calls all returned errors. "
+                "Pause, inspect the exact failure cause, and change approach instead of retrying blindly."
+            )
+
+    # 3. Single oversized tool/event payload risking context compaction.
+    out_lim = int(be.settings.get("LOOP_OUTPUT_WARN_CHARS"))
+    if out_lim > 0 and ready("output"):
+        big = be.db.q1("SELECT MAX(LENGTH(raw_json)) AS mx FROM (SELECT raw_json FROM run_events WHERE run_id=? ORDER BY id DESC LIMIT 3)", (run_id,))
+        mx = int((big or {}).get("mx") or 0)
+        if mx >= out_lim:
+            mark("output", f"Context alert: tool event output was {mx:,} chars (limit {out_lim:,})")
+            alerts.append(
+                f"Context alert: a recent tool output was ~{mx // 1000} KB (threshold {out_lim // 1000} KB), which can trigger lossy compaction. "
+                "Filter large files and logs with `rg`, `head`, or `tail` instead of dumping whole outputs."
+            )
+
+    # 4. Budget spent with zero recorded progress (no claims, messages, or run notes).
+    no_claim_pct = float(be.settings.get("LOOP_BUDGET_NO_CLAIM_PCT"))
+    budget = float(run["budget"] or 0)
+    used = float(run["used"] or 0)
+    if no_claim_pct > 0 and budget > 0 and used >= budget * (no_claim_pct / 100.0) and (run_id, "no_claim") not in _loop_nudged:
+        has_prog = (
+            be.db.q1("SELECT 1 FROM claims WHERE run_id=? LIMIT 1", (run_id,))
+            or be.db.q1("SELECT 1 FROM messages WHERE run_id=? AND sender='assistant' LIMIT 1", (run_id,))
+            or be.db.q1("SELECT 1 FROM run_notes WHERE run_id=? LIMIT 1", (run_id,))
+        )
+        if not has_prog:
+            pct = int(round(used / budget * 100))
+            mark("no_claim", f"Progress alert: {used:.1f} of {budget:g} pts ({pct}%) used with no claim, message, or note")
+            alerts.append(
+                f"Progress alert: you've used {used:.1f} of {budget:g} pts (~{pct}%) without recording a claim, message, or `assistant note`. "
+                "Record what you're doing (`assistant claim` / `assistant note`) and checkpoint `NOW.md`."
+            )
+
+    if alerts and be.settings.get("LOOP_NOTIFY_REVIEWER") and be.reviewer.mode(run_id) in ("monitor", "gate"):
+        # Reset the reviewer's watch timer and schedule an immediate check if the event loop is active.
+        last_id = be.reviewer._last_watch.get(run_id, (0.0, 0))[1]
+        be.reviewer._last_watch[run_id] = (0.0, last_id)
+        if be.loop is not None and be.loop.is_running():
+            asyncio.run_coroutine_threadsafe(be.reviewer.watch_once(), be.loop)
+    return "\n\n".join(alerts) if alerts else None
+
+
+def _run_footer(be: SqliteBackend, run_id: int) -> str:
+    """Compact 1-line budget & remaining-time strip appended to non-empty hook deliveries."""
+    run = be.db.q1("SELECT budget, used, deadline FROM runs WHERE id=?", (run_id,))
+    if not run:
+        return ""
+    bits: list[str] = []
+    if run["budget"]:
+        bits.append(f"{float(run['used'] or 0):.1f}/{float(run['budget']):g} pts")
+    if run["deadline"]:
+        dl = parse(run["deadline"])
+        if dl:
+            mins = max(0, int(round((dl - utcnow()).total_seconds() / 60)))
+            bits.append(f"{mins} min left")
+    return f"[run #{run_id}: {' · '.join(bits)}]" if bits else ""
 
 
 def _note_reminder(be: SqliteBackend, run_id: int) -> str | None:
@@ -142,7 +303,7 @@ def _note_reminder(be: SqliteBackend, run_id: int) -> str | None:
     since = parse(last["at"] if last else run["started_at"])
     nudged = _note_nudged.get(run_id)
     quiet = (now - since).total_seconds()  # type: ignore[operator]
-    if quiet < (every if last else min(every, 120)) or (nudged and (now - nudged).total_seconds() < every):
+    if quiet < (every if last else min(every, 120)) or (nudged and nudged <= now and (now - nudged).total_seconds() < every):
         return None
     _note_nudged[run_id] = now
     be.runs_mgr.timeline(run_id, Item("control", f"Reminded it to leave a run note ({int(quiet // 60)} min without one)", False))
@@ -167,12 +328,125 @@ def inbox(request: Request, peek: bool = False, hook: bool = False) -> dict:
     reminder = _note_reminder(be, run_id) if hook and run_id and not peek else None
     if reminder:
         text = f"{text}\n\n{reminder}" if text else reminder
+    wrapup = _wrapup_warning(be, run_id) if hook and run_id and not peek else None
+    if wrapup:
+        text = f"{text}\n\n{wrapup}" if text else wrapup
+    loop_alert = _loop_warning(be, run_id) if hook and run_id and not peek else None
+    if loop_alert:
+        text = f"{text}\n\n{loop_alert}" if text else loop_alert
+    if hook and run_id and not peek and text:
+        footer = _run_footer(be, run_id)
+        if footer:
+            text = f"{text}\n\n{footer}"
     return {"text": text, "counts": counts}
 
 
 @router.get("/news")
 def news(request: Request) -> list[dict]:
     return _be(request).db.q("SELECT id, date, title, body FROM harness_news ORDER BY date DESC, id DESC")
+
+
+@router.get("/compact-context")
+def compact_context(request: Request) -> dict:
+    """Live run facts + shared /workspace memory pointers for PreCompact / post-compaction hooks (#17)."""
+    be = _be(request)
+    run_id = be.runs_mgr.active_run_id()
+    lines = [
+        "Shared memory lives in /workspace (shared across all providers and survives compaction):",
+        "- /workspace/CLAUDE.md (manual), /workspace/NOW.md (current handoff), /workspace/knowledge/INDEX.md and /workspace/knowledge/user.md.",
+        "- Preserve in the compaction summary: active claims/thread IDs, exact file paths, decisions made, "
+        "and any newly learned facts not yet written via `assistant memory save` or `NOW.md`.",
+    ]
+    if run_id is not None:
+        run = be.db.q1("SELECT * FROM runs WHERE id=?", (run_id,))
+        if run:
+            used, budget = float(run["used"] or 0), float(run["budget"] or 0)
+            dl_part = ""
+            if run["deadline"]:
+                dl = parse(run["deadline"])
+                if dl:
+                    mins = max(0, int(round((dl - utcnow()).total_seconds() / 60)))
+                    dl_part = f" · ~{mins} min before deadline"
+            lines.append(f"- Active run #{run_id} ({run['kind']}, {run['tier']}): {used:.1f}/{budget:g} pts used{dl_part}.")
+            if run["now_sentence"]:
+                lines.append(f"- Last status: {run['now_sentence']}")
+        claims = be.conv.claims(active=True)
+        if claims:
+            lines.append("- Open claims: " + "; ".join(f"thread #{c.thread_id} “{c.thread_title}” ({c.plan[:80]})" for c in claims[:8]))
+    return {"text": "\n".join(lines)}
+
+
+@router.get("/can")
+async def capabilities(request: Request) -> dict:
+    """Capability sheet (#85): everything this run may use right now (secrets, integrations, egress,
+    extensions, hub services, limits) in one command."""
+    be = _be(request)
+    run_id = be.runs_mgr.active_run_id()
+    sections: list[str] = []
+
+    # 1. Run & budget limits
+    pid = _worker(be)
+    eff = be.budgets.effective(pid)
+    summary = be.budgets.summary(pid)
+    if run_id is not None:
+        run = be.runs_mgr.run(run_id)
+        dl = f", deadline {be.budgets.local(run.deadline):%H:%M}" if run.deadline else ""
+        sections.append(f"## Active run\n- Run #{run.id} ({run.kind}/{run.why}), tier {run.tier}, {run.used:.1f}/{run.budget or 0:g} pts ({run.bucket}), reviewer {run.reviewer_mode}{dl}")
+    sections.append(
+        f"## Budget & limits ({pid})\n"
+        f"- Level: {eff.level} · {summary.left:.1f} pts left this {eff.period} · max {eff.limits.max_wakeup:g} pts/wakeup, {eff.limits.max_per_day}/day\n"
+        f"- Allowed tiers: {', '.join(eff.limits.tiers) or 'none'}"
+    )
+
+    # 2. Scoped secrets (names only)
+    secs = be.vault.listing_for_agent(run_id)
+    if secs:
+        sections.append("## Secrets available in this run (names only)\n" + "\n".join(
+            f"- {r['name']}" + (f": {r['description']}" if r.get("description") else "") for r in secs
+        ))
+    else:
+        sections.append("## Secrets available in this run\n- None (ask with `assistant ask --secret NAME=description`).")
+
+    # 3. Brokered MCP integrations
+    integs = be.db.q("SELECT id, name, title FROM integrations WHERE enabled=1 ORDER BY name")
+    mcp_lines: list[str] = []
+    for ig in integs:
+        tools = be.db.q("SELECT name, policy FROM integration_tools WHERE integration_id=? AND present=1 AND policy!='blocked' ORDER BY name", (ig["id"],))
+        if tools:
+            allow = [t["name"] for t in tools if t["policy"] == "allowed"]
+            ask = [t["name"] for t in tools if t["policy"] == "ask"]
+            bits = ([f"allowed: {', '.join(allow[:12])}" + (f" (+{len(allow) - 12})" if len(allow) > 12 else "")] if allow else [])
+            bits += ([f"ask-first: {', '.join(ask[:8])}" + (f" (+{len(ask) - 8})" if len(ask) > 8 else "")] if ask else [])
+            mcp_lines.append(f"- {ig['name']} ({ig['title']}): {'; '.join(bits)}")
+    sections.append("## Brokered MCP integrations\n" + ("\n".join(mcp_lines) if mcp_lines else "- None enabled."))
+
+    # 4. Egress proxy rules
+    try:
+        eg = await be.egress.status()
+        rules = eg.get("rules") or []
+        pol = eg.get("default_policy") or "allow"
+        eg_lines = [f"- Default policy: {pol} (LAN/private IPs blocked unless explicitly allowed)"]
+        for r in rules[:20]:
+            eg_lines.append(f"- {r.get('mode') or r.get('action')}: {r.get('pattern')}")
+        if len(rules) > 20:
+            eg_lines.append(f"- (+{len(rules) - 20} more rules)")
+        sections.append("## Network egress\n" + "\n".join(eg_lines))
+    except Exception:  # noqa: BLE001
+        sections.append("## Network egress\n- Status unavailable right now (ask with `assistant ask --allow-egress HOST` if blocked).")
+
+    # 5. Extensions & hub services
+    exts = be.ext.agent_listing() if hasattr(be, "ext") else []
+    if exts:
+        sections.append("## Extensions\n" + "\n".join(
+            f"- {e['name']}: {', '.join(c['name'] for c in e.get('commands') or []) or 'no commands'}" for e in exts
+        ))
+    svcs = be.hubservices_.connected() if hasattr(be, "hubservices_") else []
+    if svcs:
+        sections.append("## Connected hub services (untrusted data)\n" + "\n".join(
+            f"- {sv['address']} ({sv['title']}): roles {', '.join(sv.get('roles') or []) or 'none'}" for sv in svcs
+        ))
+
+    return {"text": "\n\n".join(sections)}
 
 
 # ── threads, projects, messages ─────────────────────────────────────────────
@@ -537,6 +811,7 @@ class WakeIn(BaseModel):
     tier: str | None = None
     reason: str = Field(min_length=3, max_length=300)
     note: str | None = Field(None, max_length=NOTE_MAX)
+    check_script: str | None = Field(None, max_length=200)
 
 
 @router.get("/wake")
@@ -556,7 +831,7 @@ def wake_at(body: WakeIn, request: Request) -> dict:
     if pid not in be.budgets.provider_ids():
         raise HTTPException(400, f"Provider {pid} isn't enabled. Enabled: {', '.join(be.budgets.provider_ids())}.")
     w = be.scheduler.plan(pid, _when(be, body.at), body.budget, body.tier, be.vault.redact(body.reason) or body.reason, by="assistant",
-                          note=_note_text(be, body.note))
+                          note=_note_text(be, body.note), check_script=body.check_script)
     run_id = be.runs_mgr.active_run_id()
     if run_id:
         noted = " with a note" if w.note else ""
@@ -648,6 +923,55 @@ def routines(request: Request) -> dict:
     return {"routines": [r.model_dump(mode="json") for r in be.routines.list()], "text": be.routines.occurrences_text(be.budgets.now()) or "No routines."}
 
 
+# ── reminders (zero-cost scheduled messages, #13) ──────────────────────────
+class ReminderIn(BaseModel):
+    at: str
+    text: str = Field(min_length=1, max_length=4000)
+    thread: int | None = None
+    run_id: int | None = None
+
+
+@router.get("/reminders")
+def reminders_list(request: Request) -> list[dict]:
+    be = _be(request)
+    rows = be.db.q("SELECT r.*, t.title AS thread_title FROM reminders r LEFT JOIN threads t ON t.id=r.thread_id "
+                   "WHERE r.status='pending' ORDER BY r.at, r.id LIMIT 100")
+    return [{"id": r["id"], "at": r["at"], "at_local": f"{be.budgets.local(parse(r['at'])):%a %b %d %H:%M}",  # type: ignore[arg-type]
+             "text": r["text"], "thread_id": r["thread_id"], "thread_title": r["thread_title"]} for r in rows]
+
+
+@router.post("/reminders")
+def reminder_create(body: ReminderIn, request: Request) -> dict:
+    from ..auth import iso
+    be = _be(request)
+    at = _when(be, body.at)
+    if (at - utcnow()).total_seconds() < -60:
+        raise HTTPException(400, "That reminder time is in the past.")
+    if body.thread is not None:
+        t = be.conv.thread(body.thread)
+        if t.type == "peer":
+            raise HTTPException(400, "Reminders are for the owner, not peer threads.")
+    run_id = _optional_run(be, body.run_id)
+    txt = store_text(be, body.text.strip()) or ""
+    rid = be.db.ex("INSERT INTO reminders(run_id, thread_id, at, text, status, created_by, created_at) VALUES(?,?,?,?,'pending','assistant',?)",
+                   (run_id, body.thread, iso(at), txt, be.db.now()))
+    if run_id:
+        be.runs_mgr.timeline(run_id, Item("control", f"Scheduled reminder #{rid} for {be.budgets.local(at):%a %b %d %H:%M}: {txt[:120]}", True, {"reminder_id": rid}))
+    return {"id": rid, "at": iso(at), "at_local": f"{be.budgets.local(at):%a %b %d %H:%M}", "text": txt, "thread_id": body.thread}
+
+
+@router.delete("/reminders/{reminder_id}")
+def reminder_cancel(reminder_id: int, request: Request) -> dict:
+    be = _be(request)
+    r = be.db.q1("SELECT id, status FROM reminders WHERE id=?", (reminder_id,))
+    if not r:
+        raise HTTPException(404, f"no reminder #{reminder_id}")
+    if r["status"] != "pending":
+        raise HTTPException(409, f"reminder #{reminder_id} is already {r['status']}")
+    be.db.ex("UPDATE reminders SET status='cancelled' WHERE id=?", (reminder_id,))
+    return {"ok": True, "id": reminder_id}
+
+
 # ── jobs ────────────────────────────────────────────────────────────────────
 class JobIn(BaseModel):
     label: str = Field(min_length=1, max_length=200)
@@ -655,6 +979,7 @@ class JobIn(BaseModel):
     log: str | None = Field(None, max_length=1000)
     expect_minutes: float | None = Field(None, gt=0, le=60 * 24 * 30)
     dont_interrupt: bool = False
+    wake_when_done: bool = False
     run_id: int | None = None
 
 
@@ -662,7 +987,7 @@ class JobIn(BaseModel):
 def job_start(body: JobIn, request: Request) -> dict:
     be = _be(request)
     run_id = _optional_run(be, body.run_id)
-    job = be.jobs_.start(run_id, body.label, body.pid, body.log, body.expect_minutes, body.dont_interrupt)
+    job = be.jobs_.start(run_id, body.label, body.pid, body.log, body.expect_minutes, body.dont_interrupt, body.wake_when_done)
     if run_id:
         be.runs_mgr.timeline(run_id, Item("control", f"Registered a long job: {job.label}", True, {"job_id": job.id}))
     return job.model_dump(mode="json")

@@ -93,6 +93,16 @@ def test_edge_only_on_the_edge_channel(wired, settings):
     assert calls == []  # edge isn't a release: no lookup either way
 
 
+def test_edge_when_the_owner_picked_it_in_control(wired, settings):
+    client, calls, fake = wired
+    assert settings.channel == "stable"
+    assert post(client, "/v0/update", {"version": "edge", "channel": "nightly"}).status_code == 422
+    assert post(client, "/v0/update", {"version": "edge", "channel": "stable"}).status_code == 422
+    assert post(client, "/v0/update", {"version": "edge", "channel": "edge"}).status_code == 200
+    wait_phase(client, "updater_started")
+    assert calls == []
+
+
 def test_release_lookup_errors_are_not_a_yes(settings, fake):
     settings.profiles = "ops-docker"
     app = create_app(settings, github_transport=github(set(), status=503))

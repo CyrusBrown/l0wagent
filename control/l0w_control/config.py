@@ -63,6 +63,7 @@ class Spec(NamedTuple):
     who: str = "owner"  # who may propose a change: "agent" (run-shape settings only) or "owner"
     lo: float | None = None
     hi: float | None = None
+    choices: tuple[str, ...] | None = None  # kind "choice": the values allowed
 
 
 SPECS: dict[str, Spec] = {
@@ -82,7 +83,11 @@ SPECS: dict[str, Spec] = {
     "SWEEP_WINDOW_HOURS": Spec("float", 5.0, "Sweep: how many hours before the weekly reset sweep wakeups may run.", lo=0, hi=48),
     "SWEEP_CEILING_PCT": Spec("float", 95.0, "Sweep: the weekly usage (%) sweep wakeups won't go past.", lo=0, hi=100),
     "WAKEUP_LATE_MINUTES": Spec("int", 30, "A planned wakeup that can't start within this many minutes of its time (another run is busy) is marked missed.", lo=1, hi=1440),
-    "UPDATE_CHECK": Spec("bool", True, "Check GitHub for new stable releases every few hours (shows the Update available banner)."),
+    "UPDATE_CHECK": Spec("bool", True, "Check GitHub for updates on your channel every few hours (shows the Update available banner)."),
+    "UPDATE_CHANNEL": Spec("choice", _env("L0W_CHANNEL", "stable") if _env("L0W_CHANNEL") in ("stable", "edge") else "stable",
+                           "Stable: tested releases. Edge: every build of main, as soon as it's built (newer, less tried). Switching to edge "
+                           "offers the newest build at once; switching back to stable waits for the next release. On edge, a change to "
+                           "compose.yaml still needs `git pull` in the l0wagent folder on the server.", choices=("stable", "edge")),
     "PROMOTE_WAIT_MINUTES": Spec("float", 10.0, "How long a reply run's promote request stays open before it expires.", "agent", 1, 120),
     "DEFAULT_TIER": Spec("str", "sonnet", "Model (optionally model/effort) for runs that don't name one."),
     "REPLY_TIER": Spec("str", "sonnet", "Model (optionally model/effort) for Reply-now runs."),
@@ -93,6 +98,19 @@ SPECS: dict[str, Spec] = {
                              "instead of stopping when the planned work is done. Busywork still doesn't count. Off: a wakeup's budget is planned and it may stop early."),
     "NOTE_REMINDER_MINUTES": Spec("float", 5.0, "Remind the assistant (after its next tool call) when it has gone this long in a wakeup without a run note "
                                   "(0 = off). Its notes are how you and the reviewer follow a run (the old assistant's 5 minutes).", lo=0, hi=120),
+    "WRAPUP_CHECK": Spec("bool", True, "When a substantive wakeup ends cleanly without updating NOW.md or the journal, resume it once to wrap up its memory."),
+    "WRAPUP_WARN_PCT": Spec("float", 80.0, "Warn the assistant via the hook once this share (%) of a wakeup's budget is spent so it wraps up memory (0 = off).", lo=0, hi=99),
+    "WRAPUP_WARN_MINUTES": Spec("float", 10.0, "Warn the assistant via the hook when this many minutes remain before a wakeup's deadline (0 = off).", lo=0, hi=120),
+    "LOOP_DETECT_ON": Spec("bool", True, "Watch runs for repeated tool calls, consecutive errors, oversized outputs, or stalls and nudge via the hook."),
+    "LOOP_REPEAT_COUNT": Spec("int", 4, "Loop detector: flag a loop when the exact same tool call repeats this many times in the recent window.", lo=2, hi=30),
+    "LOOP_WINDOW_TOOLS": Spec("int", 12, "Loop detector: number of recent tool calls inspected for repeated commands.", lo=4, hi=100),
+    "LOOP_CONSECUTIVE_ERRORS": Spec("int", 4, "Loop detector: flag a stall after this many consecutive tool errors.", lo=2, hi=30),
+    "LOOP_OUTPUT_WARN_CHARS": Spec("int", 15000, "Loop detector: warn when a single tool event exceeds this many characters (0 = off; protects context from compaction).", lo=0, hi=500000),
+    "LOOP_BUDGET_NO_CLAIM_PCT": Spec("float", 50.0, "Loop detector: warn if this share (%) of a wakeup's budget is spent with no claim, message, or note recorded (0 = off).", lo=0, hi=100),
+    "LOOP_COOLDOWN_MINUTES": Spec("float", 5.0, "Loop detector: minimum minutes between alerts of the same kind in one run.", lo=0.5, hi=60),
+    "LOOP_NOTIFY_REVIEWER": Spec("bool", True, "Loop detector: trigger an immediate reviewer watch turn when a loop or stall is detected (Monitor/Gate mode)."),
+    "JOB_WAKE_PTS": Spec("float", 15.0, "Budget (pts) of an automatic wakeup triggered when a job started with --wake-when-done finishes.", lo=1, hi=500),
+    "JOB_WAKE_LIMIT_PER_DAY": Spec("int", 6, "Maximum automatic job-completion wakeups per local day.", lo=0, hi=50),
     "NUDGE_MAX": Spec("int", 2, "How many times a wakeup that stops on its own with budget left is told to carry on.", lo=0, hi=10),
     "NUDGE_MIN_LEFT_PCT": Spec("float", 15.0, "Only nudge a wakeup that stopped with more than this share of its budget left (%).", lo=0, hi=100),
     "RUN_MAX_RESUMES": Spec("int", 3, "How many times a run is resumed after the agent computer restarts mid-run.", lo=0, hi=20),
@@ -155,6 +173,9 @@ ADVANCED: dict[str, tuple[str, str, str | None]] = {
     "MAX_OPEN_ASKS_PER_RUN": ("Conversation", "Open asks one run may file", None),
     "USE_WHOLE_BUDGET": ("Runs", "Use the whole budget (use it or lose it)", None),
     "NOTE_REMINDER_MINUTES": ("Runs", "Remind it to leave a run note after", "min"),
+    "WRAPUP_CHECK": ("Runs", "Remind it to wrap up memory before ending", None),
+    "WRAPUP_WARN_PCT": ("Runs", "Wrap-up warning at budget spent", "%"),
+    "WRAPUP_WARN_MINUTES": ("Runs", "Wrap-up warning before deadline", "min"),
     "NUDGE_MAX": ("Runs", "Times a wakeup that stops early is told to carry on", None),
     "NUDGE_MIN_LEFT_PCT": ("Runs", "Carry on only if more than this is left", "%"),
     "REPLY_RUN_MAX_PTS": ("Runs", "Most one Reply now may spend", "pts"),
@@ -166,6 +187,14 @@ ADVANCED: dict[str, tuple[str, str, str | None]] = {
     "RUN_MAX_RESUMES": ("Runs", "Resumes after the agent computer restarts", None),
     "STOP_GRACE_SECONDS": ("Runs", "Force a stop after", "s"),
     "LOST_CONTACT_GIVE_UP_MINUTES": ("Runs", "Give up on a silent agent computer after", "min"),
+    "LOOP_DETECT_ON": ("Loop detector", "Detect loops, error streaks and stalls", None),
+    "LOOP_REPEAT_COUNT": ("Loop detector", "Repeated identical tool calls to flag", None),
+    "LOOP_WINDOW_TOOLS": ("Loop detector", "Recent tool calls checked for repeats", None),
+    "LOOP_CONSECUTIVE_ERRORS": ("Loop detector", "Consecutive tool errors to flag", None),
+    "LOOP_OUTPUT_WARN_CHARS": ("Loop detector", "Warn on single tool output over", "chars"),
+    "LOOP_BUDGET_NO_CLAIM_PCT": ("Loop detector", "Warn if budget spent with no progress", "%"),
+    "LOOP_COOLDOWN_MINUTES": ("Loop detector", "Cooldown between same loop alerts", "min"),
+    "LOOP_NOTIFY_REVIEWER": ("Loop detector", "Alert the reviewer on loop/stall", None),
     "PACE_ON": ("Pacing (Max)", "Keep it working through the week", None),
     "PACE_MIN_PTS": ("Pacing (Max)", "Smallest paced wakeup", "pts"),
     "PACE_IDLE_MINUTES": ("Pacing (Max)", "After an idle paced wakeup, wait", "min"),
@@ -175,6 +204,8 @@ ADVANCED: dict[str, tuple[str, str, str | None]] = {
     "FALLBACK_NIGHTS": ("Wakeups", "Fallback when nothing is planned for", "nights"),
     "FALLBACK_HOUR": ("Wakeups", "Fallback wakeup hour", "h"),
     "PLAN_HORIZON_DAYS": ("Wakeups", "How far ahead it may plan", "days"),
+    "JOB_WAKE_PTS": ("Wakeups", "Budget for job --wake-when-done", "pts"),
+    "JOB_WAKE_LIMIT_PER_DAY": ("Wakeups", "Max job --wake-when-done per day", None),
     "REVIEWER_GATE_MAX_ROUNDS": ("Reviewer", "Times the reviewer can send it back (Gate)", None),
     "CHAT_MAX_STEPS": ("Chat", "Tool steps per chat reply", None),
     "CHAT_MAX_TOKENS": ("Chat", "Longest chat reply step (Anthropic key)", "tokens"),
@@ -201,6 +232,7 @@ ADVANCED: dict[str, tuple[str, str, str | None]] = {
     "RUN_EVENTS_KEEP_DAYS": ("System", "Keep raw run logs for", "days"),
     "DISK_WARN_FREE_GB": ("System", "Warn when free disk is below", "GB"),
     "UPDATE_CHECK": ("System", "Check for updates", None),
+    "UPDATE_CHANNEL": ("System", "Update channel", None),
     "UPDATE_IDLE_WAIT_MINUTES": ("System", "Update now waits for the assistant to be idle for up to", "min"),
     "SELFTEST_LAN_TARGETS": ("System", "Self-test LAN addresses", None),
 }
@@ -221,6 +253,8 @@ def check_range(key: str, value: Any) -> None:
     spec = SPECS[key]
     if spec.kind in ("int", "float") and ((spec.lo is not None and value < spec.lo) or (spec.hi is not None and value > spec.hi)):
         raise ValueError(f"{key} must be between {spec.lo:g} and {spec.hi:g}.")
+    if spec.choices and value not in spec.choices:
+        raise ValueError(f"{key} must be one of: {', '.join(spec.choices)}.")
 
 
 class Settings:
@@ -261,5 +295,5 @@ def advanced_view(get) -> list:
     for key, (group, label, unit) in ADVANCED.items():
         sp = SPECS[key]
         out.append(s.AdvancedSetting(key=key, group=group, label=label, help=sp.desc, kind=sp.kind, value=get(key), default=sp.default,  # type: ignore[arg-type]
-                                     min=sp.lo, max=sp.hi, unit=unit))
+                                     min=sp.lo, max=sp.hi, unit=unit, choices=list(sp.choices) if sp.choices else None))
     return out

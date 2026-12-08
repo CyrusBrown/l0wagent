@@ -2,7 +2,9 @@
 
 The assistant is a long-running AI on its own computer (a container on your server). It wakes
 up for **runs**, works through its threads, and writes everything it needs to remember into its
-workspace; between runs it remembers nothing else.
+shared `/workspace` memory; every provider (Claude, opencode, Google AI Pro) and the 1:1 chat
+share that same workspace and full-text search index, and each brief automatically opens with its
+current handoff (`NOW.md`) and knowledge index. Between runs it remembers nothing else.
 
 - **Threads**: you and the assistant talk in threads, in General or in a project. A message
   you post is delivered at its next run, or right away with **Reply now** (a short run on its

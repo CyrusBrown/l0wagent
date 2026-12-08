@@ -103,6 +103,7 @@ function Jobs({ jobs }: { jobs: S['Job'][] }) {
           <div className="row-start" style={{ flexWrap: 'wrap' }}>
             <span style={{ font: '500 14.5px var(--sans)' }}>{j.label}</span>
             {j.dont_interrupt && <span className="pill warn">Don't interrupt</span>}
+            {j.wake_when_done && <span className="pill info">Wakes when done</span>}
           </div>
           <span className="sub">
             Started {j.run_id ? <>by <Link to={`/runs/${j.run_id}`}>run #{j.run_id}</Link> · </> : ''}{ago(j.started_at)}{j.expected_end && (new Date(j.expected_end).getTime() > Date.now()
@@ -250,6 +251,33 @@ function Summary({ d, open }: { d: S['RunDetail']; open: () => void }) {
           </div>
         </div>
       </div>
+      {(d.brief_text || d.system_text) && <PromptInspector brief={d.brief_text ?? null} system={d.system_text ?? null} />}
+    </div>
+  )
+}
+
+function PromptInspector({ brief, system }: { brief: string | null; system: string | null }) {
+  const [open, setOpen] = useState(false)
+  const [tab, setTab] = useState<'brief' | 'system'>(brief ? 'brief' : 'system')
+  const text = tab === 'brief' ? brief : system
+  return (
+    <div className="stack" style={{ gap: 10 }}>
+      <div className="row-between">
+        <button className="btn small" aria-expanded={open} onClick={() => setOpen(!open)}>
+          {open ? 'Hide what it was told' : 'See what it was told (brief & prompt)'}
+        </button>
+        {open && (
+          <div className="pills" style={{ margin: 0 }}>
+            {brief && <button className={`filter ${tab === 'brief' ? 'on' : ''}`} onClick={() => setTab('brief')}>Wakeup brief ({brief.length.toLocaleString()} chars)</button>}
+            {system && <button className={`filter ${tab === 'system' ? 'on' : ''}`} onClick={() => setTab('system')}>System prompt ({system.length.toLocaleString()} chars)</button>}
+          </div>
+        )}
+      </div>
+      {open && text && (
+        <CodeBox text={text}>
+          <pre style={{ maxHeight: 440, overflow: 'auto', whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontSize: 12.5 }}>{text}</pre>
+        </CodeBox>
+      )}
     </div>
   )
 }

@@ -30,6 +30,7 @@ if TYPE_CHECKING:
 
 PROMPTS = Path(__file__).parent / "prompts"
 WEEKLY_REVIEW = "weekly_review"
+MEMORY_REVIEW = "memory_review"
 
 
 def check_schedule(sch: dict) -> dict:
@@ -67,16 +68,26 @@ class Routines:
         self.scheduler: Scheduler | None = None
 
     def ensure_builtin(self) -> None:
-        if self.db.q1("SELECT 1 FROM routines WHERE builtin=?", (WEEKLY_REVIEW,)):
-            return
         now = self.db.now()
-        worker = self.budgets.role("worker")   # the review follows the worker's provider (and its reset)
+        worker = self.budgets.role("worker")   # built-in reviews follow the worker's provider (and its reset)
         provider = worker.provider
-        tier = "opus/medium" if provider == SUBSCRIPTION else worker.tier
-        prompt = (PROMPTS / "routines" / "weekly_review.md").read_text()
-        self.db.ex("INSERT INTO routines(name, prompt, schedule_json, provider, tier, budget, enabled, builtin, status, created_by, created_at, updated_at) "
-                   "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-                   ("Weekly review", prompt, json.dumps({"kind": "before_reset", "hours": 6}), provider, tier, 40.0, 1, WEEKLY_REVIEW, "active", "control", now, now))
+        if not self.db.q1("SELECT 1 FROM routines WHERE builtin=?", (WEEKLY_REVIEW,)):
+            tier = "opus/medium" if provider == SUBSCRIPTION else worker.tier
+            prompt = (PROMPTS / "routines" / "weekly_review.md").read_text()
+            self.db.ex("INSERT INTO routines(name, prompt, schedule_json, provider, tier, budget, enabled, builtin, status, created_by, created_at, updated_at) "
+                       "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                       ("Weekly review", prompt, json.dumps({"kind": "before_reset", "hours": 6}), provider, tier, 40.0, 1, WEEKLY_REVIEW, "active", "control", now, now))
+        if not self.db.q1("SELECT 1 FROM routines WHERE builtin=?", (MEMORY_REVIEW,)):
+            # On monthly providers (e.g. opencode Go), before_reset only fires once a month; keep weekly
+            # memory consolidation on automatically there, and paused on weekly providers where Weekly review suffices.
+            enabled = 1 if self.budgets.period_unit(provider) == "month" else 0
+            prompt = (PROMPTS / "routines" / "memory_review.md").read_text()
+            self.db.ex(
+                "INSERT INTO routines(name, prompt, schedule_json, provider, tier, budget, enabled, builtin, status, created_by, created_at, updated_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                ("Weekly memory tidy", prompt, json.dumps({"kind": "weekly", "day": 6, "time": "22:00"}),
+                 provider, worker.tier, 15.0, enabled, MEMORY_REVIEW, "active", "control", now, now),
+            )
 
     def model(self, r: dict) -> s.Routine:
         nxt = self.db.q1("SELECT at FROM wakeups WHERE routine_id=? AND status='planned' ORDER BY at LIMIT 1", (r["id"],))
@@ -142,7 +153,7 @@ class Routines:
     def delete(self, rid: int) -> None:
         r = self.get(rid)
         if r.builtin:
-            raise BadRequest("builtin", "The built-in weekly review can be paused, not deleted.")
+            raise BadRequest("builtin", "Built-in routines can be paused, not deleted.")
         self.db.ex("UPDATE wakeups SET status='cancelled', status_reason='routine deleted', updated_at=? WHERE routine_id=? AND status='planned'", (self.db.now(), rid))
         self.db.ex("UPDATE routines SET status='declined', enabled=0, updated_at=? WHERE id=?", (self.db.now(), rid))
 

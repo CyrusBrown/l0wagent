@@ -44,10 +44,11 @@ class Ops:
             return False
 
     # ── the update ──────────────────────────────────────────────────────────
-    async def real_release(self, version: str) -> bool:
-        """edge only on the edge channel; any other version must be a release the repository lists."""
+    async def real_release(self, version: str, channel: str | None = None) -> bool:
+        """edge only on the edge channel (the install's, or the one the owner picked in control); any other version must be
+        a release the repository lists."""
         if version == "edge":
-            return self.s.channel == "edge"
+            return self.s.channel == "edge" or channel == "edge"
         url = f"{self.s.github_api}/repos/{self.s.github_repo}/releases/tags/v{version}"
         try:
             async with httpx.AsyncClient(transport=self.github_transport, timeout=15, headers={"Accept": "application/vnd.github+json", "User-Agent": "l0w-ops"}) as c:
@@ -60,12 +61,12 @@ class Ops:
             return False
         raise OpsError(502, "release_check_failed", f"the release list answered {r.status_code}")
 
-    async def start_update(self, version: str) -> dict:
+    async def start_update(self, version: str, channel: str | None = None) -> dict:
         if not self.s.docker_enabled:
             raise OpsError(409, "updates_off", "updating from the web UI is off (./l0w ops enable-updates); run ./l0w update on the server")
         if self._task is not None and not self._task.done():
             raise OpsError(409, "update_running", "an update is already being started")
-        if not await self.real_release(version):
+        if not await self.real_release(version, channel):
             raise OpsError(422, "not_a_release", "that version isn't a published release" if version != "edge" else "edge updates only on the edge channel")
         self.progress = {"version": version, "phase": "pulling", "started_at": _now()}
         self._task = asyncio.create_task(self._run_update(version))
@@ -158,7 +159,10 @@ def create_app(s: Settings, *, docker_transport: httpx.AsyncBaseTransport | None
     async def update(request: Request) -> dict:
         body = await json_body(request)
         version = check_tag(need_str(body, "version"))
-        return await ops.start_update(version)
+        channel = body.get("channel")
+        if channel not in (None, "stable", "edge"):
+            raise OpsError(422, "bad_channel", "channel is stable or edge")
+        return await ops.start_update(version, channel)
 
     async def not_found(request: Request, exc: Exception) -> JSONResponse:
         return JSONResponse({"error": "not_found", "detail": "no such endpoint"}, status_code=404)

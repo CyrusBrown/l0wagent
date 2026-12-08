@@ -3,6 +3,30 @@
 Each release's section becomes its GitHub release notes, which the app shows in the
 "Update available" banner. Versions follow the milestones until 1.0.
 
+## Unreleased
+
+- Settings → Advanced → System has an **Update channel**: stable (releases) or edge (every build of main). On edge the
+  update banner offers the newest build with the commits it adds, and **Update now** installs it. Switching back to
+  stable waits for the next release. On edge, a change to `compose.yaml` still needs `git pull` on the server.
+- **Shared memory across all providers.** Claude Code's private auto-memory is disabled so every runtime (Claude Code,
+  OpenCode, Antigravity CLI, 1:1 chat, and the reviewer) reads and writes `/workspace` (`NOW.md`, `notes/`, `journal/`).
+  Runs receive an automatic memory snapshot, `assistant search` and 1:1 chat search now index `/workspace` markdown
+  files via FTS5, `assistant memory` provides `list|read|save|search` (with duplicate-note detection on save), and
+  compaction hooks (`PreCompact` / `SessionStart(compact)` on Claude Code, `experimental.session.compacting` on
+  OpenCode) preserve live run context and shared-memory pointers across compaction. A built-in weekly `memory_review`
+  routine runs automatically on monthly providers.
+- **Loop & stall detector** (Settings → Advanced → **Loop detector**): detects repeated tool calls, consecutive errors,
+  oversized tool output, and budget spent without visible progress, nudging the agent (and optionally waking the
+  reviewer) with full tuning knobs in Advanced settings. Non-empty hook deliveries now carry a 1-line live budget &
+  time-remaining footer, and runs get a soft wrap-up warning near their budget or deadline.
+- **Zero-cost reminders, auto-reply, and smarter wakeups:** `assistant remind at|list|cancel` posts reminders to you
+  without spending a run; threads have an **Auto-reply** toggle (`off`, `1h`, or `always`); `assistant wake at --if SCRIPT`
+  runs a cheap pre-check before starting a run; `assistant job start --wake-when-done` wakes the assistant when a long
+  job exits (and dead jobs are surfaced with log tails in "Since your last run").
+- **Run brief inspector, project briefs, and capability sheet:** the Run screen now includes a collapsible
+  **See what it was told** inspector for the exact brief and system prompt; active project docs in `projects/<slug>.md`
+  are automatically included in briefs; and `assistant can` prints a compact capability sheet.
+
 ## 0.8.1
 
 - **Hubs.** Your assistant can join a hub: it gets its own hostnames on the internet without opening a port at home

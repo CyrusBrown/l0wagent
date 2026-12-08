@@ -213,7 +213,7 @@ Deviations from the fake hub to review: the hub domain keeps a non-default port 
   command `l0w-updater TAG`, the Docker socket and the project folder mounted at the same absolute path, labelled with the
   project). The updater runs `./l0w update --version TAG --no-drain` (control has already drained and waited for idle), so it
   survives the restart of everything else, and writes `.l0w-update.json` with its result.
-- **Versions** must be real releases: ops checks the tag against the repository's releases (or `edge` on the edge channel).
+- **Versions** must be real releases: ops checks the tag against the repository's releases (or `edge` on the edge channel: the install's, or the one the owner picked in Settings → Advanced, 2026-12-03).
 - **Control**: drains and waits for idle before asking for an update (as `./l0w update` does), shows progress from ops'
   status, and reads the updater's result after the restart. The update banner gets an Update button (only when ops-docker is on);
   Settings → Extensions installs from a git URL (resolve → shows the commit → Install); hub services list their extension with

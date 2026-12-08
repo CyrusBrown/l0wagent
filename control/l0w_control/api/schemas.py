@@ -249,6 +249,8 @@ class Thread(Model):
     last_message_preview: str | None
     unread: int
     open_asks: int
+    auto_reply: Literal["off", "on", "until"] = "off"
+    auto_reply_until: datetime | None = None
 
 
 class ThreadCreate(Model):
@@ -264,6 +266,8 @@ class ThreadPatch(Model):
     project: str | None = Field(None, description="Move to a project; use the empty string for General.")
     status: Literal["open", "archived"] | None = None
     pinned: bool | None = None
+    auto_reply: Literal["off", "on", "until"] | None = Field(None, description="Auto-start Reply now on owner messages: off, on, or until (+auto_reply_hours).")
+    auto_reply_hours: float | None = Field(None, gt=0, le=168, description="With auto_reply='until': hours from now (default 1).")
 
 
 class Attachment(Model):
@@ -763,6 +767,8 @@ class RunDetail(Model):
     changes: RunChanges
     reviewer_mode: Literal["off", "advisor", "monitor", "gate"]
     level: str | None
+    brief_text: str | None = Field(None, description="The redacted wakeup brief sent to the assistant.")
+    system_text: str | None = Field(None, description="The redacted system prompt sent to the assistant.")
 
 
 class Job(Model):
@@ -773,6 +779,7 @@ class Job(Model):
     note: str | None = None
     expected_end: datetime | None
     dont_interrupt: bool
+    wake_when_done: bool = False
     status: Literal["running", "done", "failed", "lost"]
     started_at: datetime
     log_tail: str
@@ -993,12 +1000,13 @@ class AdvancedSetting(Model):
     group: str
     label: str
     help: str
-    kind: Literal["int", "float", "bool", "str"]
+    kind: Literal["int", "float", "bool", "str", "choice"]
     value: Any
     default: Any
     min: float | None = None
     max: float | None = None
     unit: str | None = None
+    choices: list[str] | None = Field(None, description="kind 'choice': the values allowed.")
 
 
 class AdvancedSettingsUpdate(Model):
@@ -1024,6 +1032,7 @@ class Wakeup(Model):
     run_id: int | None
     used: float | None = Field(description="Points the wakeup's run used, once it ran.")
     note: str | None = Field(None, description="The assistant's note to itself for this wakeup; it opens the wakeup's brief.")
+    check_script: str | None = Field(None, description="Optional script in /workspace run before waking (non-zero skips the wakeup).")
 
 
 class WakeupCreate(Model):
@@ -1473,8 +1482,9 @@ class UpdateInfo(Model):
     current: str
     channel: Literal["stable", "edge"]
     latest: str | None
-    available: bool = Field(description="A newer stable release exists. Apply it with ./l0w update on the server.")
-    notes: str | None = Field(description="The release notes (Markdown) when an update is available.")
+    available: bool = Field(description="Something newer exists on the channel: a newer release (stable), or a newer build of main (edge). "
+                                        "Apply it with Update now or ./l0w update on the server.")
+    notes: str | None = Field(description="The release notes, or on edge the commits since this build (Markdown), when an update is available.")
     url: str | None
     checked_at: datetime | None
     error: str | None

@@ -352,7 +352,7 @@ TOOLS: list[Tool] = [
          {"project": P, "archived": {"type": "boolean"}}, (), list_threads, "listed threads"),
     Tool("read_thread", "read", "A thread's recent messages and cards (questions, permissions, tasks, claims).",
          {"thread_id": N, "limit": N}, ("thread_id",), read_thread, "read a thread"),
-    Tool("search", "read", "Search threads, messages, projects and files.", {"query": P, "kind": P, "project": P}, ("query",), search, "searched"),
+    Tool("search", "read", "Search threads, messages, projects, runs, and the assistant's /workspace memory files.", {"query": P, "kind": P, "project": P}, ("query",), search, "searched"),
     Tool("list_runs", "read", "Recent runs (wakeups, replies, routines) with status and spend.", {"project": P, "limit": N}, (), list_runs, "listed runs"),
     Tool("read_run", "read", "One run and its timeline (simple view).", {"run_id": N}, ("run_id",), read_run, "read a run"),
     Tool("shelf", "read", "A project's shelf: the deliverables the assistant put on its Files tab.", {"project": P}, ("project",), shelf, "checked the shelf"),

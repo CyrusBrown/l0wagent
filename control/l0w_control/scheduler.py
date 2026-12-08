@@ -53,7 +53,7 @@ def wakeup_model(db: Database, r: dict) -> s.Wakeup:
         used = round(run["used"] or 0, 1) if run else None
     return s.Wakeup(id=r["id"], provider=r["provider"], at=parse(r["at"]), budget=r["budget"], tier=r["tier"], reason=r["reason"], kind=r["kind"],  # type: ignore[arg-type]
                     created_by=r["created_by"], routine_id=r["routine_id"], status=r["status"], status_reason=r["status_reason"], run_id=r["run_id"], used=used,
-                    note=r["note"])
+                    note=r["note"], check_script=r.get("check_script"))
 
 
 def schedule_text(sch: dict, unit: str = "week") -> str:
@@ -71,6 +71,7 @@ class Scheduler:
     def __init__(self, db: Database, settings: Settings, budgets: Budgets, runs: RunManager, live: Live):
         self.db, self.settings, self.budgets, self.runs, self.live = db, settings, budgets, runs, live
         self.fire = lambda event, data: None  # extensions' event hooks (set by the backend)
+        self.conv = None  # conv.Conversations, set by the backend (for zero-cost reminders)
         self.housekeeping: list = []   # async (now) -> None, run each tick (promote expiry, job liveness)
         runs.on_finish.append(self._run_finished)
 
@@ -97,7 +98,7 @@ class Scheduler:
                 await self._step_async(getattr(job, "__name__", "housekeeping"), job, now)
             return
         # Each step on its own, so one bad routine can't stop wakeups from starting.
-        for name, step in (("routines", self.routines_to_plan), ("fallback", self.fallback), ("sweep", self.sweep)):
+        for name, step in (("reminders", self.fire_reminders), ("routines", self.routines_to_plan), ("fallback", self.fallback), ("sweep", self.sweep)):
             self._step(name, step, now)
         await self._step_async("pace", self.pace, now)
         await self._step_async("start_due", self.start_due, now)
@@ -155,13 +156,53 @@ class Scheduler:
         self.live.emit("status")
 
     def _insert(self, pid: str, at: datetime, budget: float, tier: str, reason: str, kind: str, by: str, routine_id: int | None = None,
-                note: str | None = None) -> int:
+                note: str | None = None, check_script: str | None = None) -> int:
         now = self.db.now()
-        wid = self.db.ex("INSERT INTO wakeups(provider, at, budget, tier, reason, kind, created_by, routine_id, note, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                         (pid, iso(at), round(budget, 1), tier, reason, kind, by, routine_id, note or None, now, now))
+        wid = self.db.ex(
+            "INSERT INTO wakeups(provider, at, budget, tier, reason, kind, created_by, routine_id, note, check_script, created_at, updated_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            (pid, iso(at), round(budget, 1), tier, reason, kind, by, routine_id, note or None, check_script or None, now, now),
+        )
         self._changed(wid)
         self.fire("wakeup_planned", {"wakeup_id": wid, "at": iso(at), "budget": round(budget, 1), "tier": tier, "reason": reason, "by": by})
         return wid
+
+    def fire_reminders(self, now: datetime) -> None:
+        """Deliver due zero-cost reminders (#13) directly into threads with no model tokens spent."""
+        if self.conv is None:
+            return
+        due = self.db.q("SELECT * FROM reminders WHERE status='pending' AND at<=? ORDER BY at, id", (iso(now),))
+        for r in due:
+            tid = r["thread_id"]
+            if tid is not None and not self.db.q1("SELECT 1 FROM threads WHERE id=?", (tid,)):
+                tid = None
+            if tid is None:
+                existing = self.db.q1("SELECT id FROM threads WHERE project_id IS NULL AND type='normal' AND status='open' AND title='Reminders' ORDER BY id LIMIT 1")
+                tid = existing["id"] if existing else self.conv.create_thread("Reminders", None, "assistant").id
+            self.conv.post_assistant_message(tid, f"**Reminder:** {r['text']}", None)
+            self.db.ex("UPDATE reminders SET status='sent', sent_at=? WHERE id=?", (self.db.now(), r["id"]))
+
+    def plan_job_wake(self, job: dict, status: str) -> s.Wakeup | None:
+        """Schedule a wakeup when a job with --wake-when-done ends, within daily cap and budget."""
+        from .backends.base import BadRequest
+        limit = int(self.settings.get("JOB_WAKE_LIMIT_PER_DAY"))
+        if limit <= 0:
+            return None
+        now = self.budgets.now()
+        loc = self.budgets.local(now)
+        day_start = loc.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(UTC)
+        used_today = int(self.db.q1("SELECT COUNT(*) AS n FROM wakeups WHERE created_by='control' AND reason LIKE 'Job #%' AND created_at>=?", (iso(day_start),))["n"])
+        if used_today >= limit:
+            self._note(f"Job #{job['id']} ({job['label']}) ended ({status}), but today's job-wake limit ({limit}/day) is reached.")
+            return None
+        pid = self.budgets.role("worker").provider
+        budget = float(self.settings.get("JOB_WAKE_PTS"))
+        reason = f"Job #{job['id']} {status}: {job['label']}"[:280]
+        try:
+            return self.plan_soon(pid, budget, reason, minutes=1.5)
+        except BadRequest as e:
+            self._note(f"Job #{job['id']} ({job['label']}) ended ({status}), but couldn't schedule an automatic wakeup ({e.detail}).")
+            return None
 
     def _note(self, text: str) -> None:
         """Tell the agent (delivered at its next inbox check or brief)."""
@@ -228,8 +269,10 @@ class Scheduler:
     def routines_to_plan(self, now: datetime) -> None:
         enabled = set(self.budgets.provider_ids())
         horizon = now + timedelta(days=self._horizon_days())
+        for r in self.db.q("SELECT * FROM routines WHERE status='active' AND builtin IN ('weekly_review', 'memory_review')"):
+            self._follow_worker(r)
         for r in self.db.q("SELECT * FROM routines WHERE status='active' AND enabled=1"):
-            if r["builtin"]:
+            if r["builtin"] in ("weekly_review", "memory_review"):
                 r = self._follow_worker(r)
             if r["provider"] not in enabled:
                 continue
@@ -265,13 +308,18 @@ class Scheduler:
         return at
 
     def _follow_worker(self, r: dict) -> dict:
-        """The built-in review runs where the worker does (its period decides when it fires)."""
+        """Built-in reviews follow the worker's provider (weekly_review tracks its reset; memory_review
+        turns on automatically when the worker is on a monthly provider)."""
         worker = self.budgets.role("worker")
         if r["provider"] == worker.provider:
             return r
-        tier = "opus/medium" if worker.provider == SUBSCRIPTION else worker.tier
+        tier = "opus/medium" if (r["builtin"] == "weekly_review" and worker.provider == SUBSCRIPTION) else worker.tier
         self.db.ex("UPDATE wakeups SET status='cancelled', status_reason='the review follows the worker provider', updated_at=? WHERE routine_id=? AND status='planned'",
                    (self.db.now(), r["id"]))
+        if r["builtin"] == "memory_review":
+            en = 1 if self.budgets.period_unit(worker.provider) == "month" else 0
+            self.db.ex("UPDATE routines SET provider=?, tier=?, enabled=?, updated_at=? WHERE id=?", (worker.provider, tier, en, self.db.now(), r["id"]))
+            return {**r, "provider": worker.provider, "tier": tier, "enabled": en}
         self.db.ex("UPDATE routines SET provider=?, tier=?, updated_at=? WHERE id=?", (worker.provider, tier, self.db.now(), r["id"]))
         return {**r, "provider": worker.provider, "tier": tier}
 
@@ -442,6 +490,18 @@ class Scheduler:
                     self._note(f"Your wakeup #{w['id']} ({w['reason']}) was skipped: this {unit}'s allowance is used up.")
                 return
         routine = self.db.q1("SELECT * FROM routines WHERE id=?", (w["routine_id"],)) if w["routine_id"] else None
+        if w.get("check_script"):
+            from .runs.clients import RunnerError
+            try:
+                chk = await self.runs.runner.check(w["check_script"])
+            except RunnerError as e:
+                log.warning("check script %s couldn't run: %s", w["check_script"], e)
+            else:
+                if not chk.get("ok"):
+                    out = (chk.get("output") or "").strip()
+                    tail = f": {out[:160]}" if out else ""
+                    self._set(w["id"], "skipped", f"Check `{w['check_script']}` exited {chk.get('returncode')}{tail}")
+                    return
         label = {"planned": "Planned wakeup", "fallback": "Fallback wakeup", "sweep": "Sweep wakeup", "routine": "Routine", "owner": "Your wakeup",
                  "paced": "Paced wakeup"}[kind]
         try:
@@ -492,15 +552,22 @@ class Scheduler:
         for wid in ids:
             self.db.ex("UPDATE wakeups SET status='planned', status_reason=NULL, updated_at=? WHERE id=?", (self.db.now(), wid))
 
-    def plan(self, pid: str, at: datetime, budget: float, tier: str | None, reason: str, by: str, note: str | None = None) -> s.Wakeup:
+    def plan(self, pid: str, at: datetime, budget: float, tier: str | None, reason: str, by: str, note: str | None = None,
+             check_script: str | None = None) -> s.Wakeup:
+        from pathlib import Path
+
         from .backends.base import BadRequest
+        if check_script:
+            check_script = check_script.strip()
+            if check_script.startswith("/") or ".." in Path(check_script).parts or "\x00" in check_script:
+                raise BadRequest("bad_check_script", "check_script must be a relative path under /workspace (e.g. tools/check.sh).")
         tier = tier or self.budgets.role("worker").tier
         dropped = self._drop_fallbacks(pid, [at]) if by == "assistant" else []
         problem = self.budgets.validate(pid, at, budget, tier, by=by)
         if problem:
             self._restore(dropped)
             raise BadRequest("wakeup_rejected", problem)
-        wid = self._insert(pid, at, budget, tier, reason, "planned" if by == "assistant" else "owner", by, note=note)
+        wid = self._insert(pid, at, budget, tier, reason, "planned" if by == "assistant" else "owner", by, note=note, check_script=check_script)
         return wakeup_model(self.db, self.db.q1("SELECT * FROM wakeups WHERE id=?", (wid,)))  # type: ignore[arg-type]
 
     def plan_soon(self, pid: str, budget: float, reason: str, minutes: float = 2) -> s.Wakeup:

@@ -38,6 +38,7 @@ def split_path(path: str | None) -> tuple[str, str] | None:
 class Jobs:
     def __init__(self, db: Database, live: Live, storage: Storage, redact):
         self.db, self.live, self.storage, self.redact = db, live, storage, redact
+        self.on_ended = None  # optional (job_row, status) -> None callback (used for --wake-when-done)
 
     def _tail(self, log_path: str | None) -> str:
         where = split_path(log_path)
@@ -55,7 +56,8 @@ class Jobs:
 
     def model(self, r: dict) -> s.Job:
         return s.Job(id=r["id"], run_id=r["run_id"], label=r["label"], progress=r["progress"], note=r["note"], expected_end=parse(r["expected_end"]),
-                     dont_interrupt=bool(r["dont_interrupt"]), status=r["status"], started_at=parse(r["started_at"]), log_tail=self._tail(r["log_path"]))  # type: ignore[arg-type]
+                     dont_interrupt=bool(r["dont_interrupt"]), wake_when_done=bool(r.get("wake_when_done")), status=r["status"],
+                     started_at=parse(r["started_at"]), log_tail=self._tail(r["log_path"]))  # type: ignore[arg-type]
 
     def list(self, include_done: bool) -> list[s.Job]:
         rows = self.db.q("SELECT * FROM jobs WHERE (? OR status='running') ORDER BY id DESC LIMIT 100", (int(include_done),))
@@ -67,13 +69,17 @@ class Jobs:
             raise NotFound(f"job {jid}")
         return self.model(r)
 
-    def start(self, run_id: int | None, label: str, pid: int | None, log_path: str | None, expect_minutes: float | None, dont_interrupt: bool) -> s.Job:
+    def start(self, run_id: int | None, label: str, pid: int | None, log_path: str | None, expect_minutes: float | None,
+              dont_interrupt: bool, wake_when_done: bool = False) -> s.Job:
         if log_path and not split_path(log_path):
             raise BadRequest("bad_log", "Put job logs under /work/… or /workspace/… so the owner can see them.")
         now = utcnow()
         end = iso(now + timedelta(minutes=expect_minutes)) if expect_minutes else None
-        jid = self.db.ex("INSERT INTO jobs(run_id, label, pid, log_path, expected_end, dont_interrupt, status, started_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
-                         (run_id, self.redact(label.strip()), pid, log_path, end, int(dont_interrupt), "running", iso(now), iso(now)))
+        jid = self.db.ex(
+            "INSERT INTO jobs(run_id, label, pid, log_path, expected_end, dont_interrupt, wake_when_done, status, started_at, updated_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (run_id, self.redact(label.strip()), pid, log_path, end, int(dont_interrupt), int(wake_when_done), "running", iso(now), iso(now)),
+        )
         self.live.emit("job", {"id": jid})
         return self.get(jid)
 
@@ -83,10 +89,13 @@ class Jobs:
             raise NotFound(f"job {jid}")
         if status and status not in ("running", "done", "failed"):
             raise BadRequest("bad_status", "A job is running, done or failed.")
+        prev_status = r["status"]
         ended = self.db.now() if status in ("done", "failed") else None
         self.db.ex("UPDATE jobs SET progress=COALESCE(?, progress), status=COALESCE(?, status), note=COALESCE(?, note), ended_at=COALESCE(?, ended_at), updated_at=? WHERE id=?",
                    (self.redact(progress), status, self.redact(note), ended, self.db.now(), jid))
         self.live.emit("job", {"id": jid})
+        if prev_status == "running" and status in ("done", "failed") and r.get("wake_when_done") and self.on_ended:
+            self.on_ended(self.db.q1("SELECT * FROM jobs WHERE id=?", (jid,)), status)
         return self.get(jid)
 
     def mark_lost(self, alive: set[int]) -> list[s.Job]:
@@ -95,10 +104,14 @@ class Jobs:
         for r in self.db.q("SELECT * FROM jobs WHERE status='running' AND pid IS NOT NULL"):
             if r["pid"] not in alive:
                 self.db.ex("UPDATE jobs SET status='lost', ended_at=?, updated_at=? WHERE id=?", (self.db.now(), self.db.now(), r["id"]))
+                tail = self._tail(r["log_path"]).strip()
+                tail_note = f"\nLast log lines:\n{tail[-800:]}" if tail else ""
                 self.db.ex("INSERT INTO agent_notifications(run_id, body, created_at) VALUES(NULL, ?, ?)",
                            (f"[control] Job #{r['id']} “{r['label']}” (pid {r['pid']}) stopped without `assistant job done`. Check its log"
-                            + (f" ({r['log_path']})" if r["log_path"] else "") + ".", self.db.now()))
+                            + (f" ({r['log_path']})" if r["log_path"] else "") + "." + tail_note, self.db.now()))
                 self.live.emit("job", {"id": r["id"]})
+                if r.get("wake_when_done") and self.on_ended:
+                    self.on_ended(self.db.q1("SELECT * FROM jobs WHERE id=?", (r["id"],)), "lost")
                 lost.append(self.get(r["id"]))
         return lost
 

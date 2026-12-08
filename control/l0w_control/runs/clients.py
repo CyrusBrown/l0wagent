@@ -97,6 +97,9 @@ class RunnerClient:
     async def procs(self, pids: list[int]) -> set[int]:
         return set((await self._call("GET", f"/procs?pids={','.join(map(str, pids))}"))["alive"])
 
+    async def check(self, script: str, timeout: int = 60) -> dict:
+        return await self._call("POST", "/check", json={"script": script, "timeout": timeout}, timeout=timeout + 15)
+
     async def selftest(self, targets: dict) -> list[dict]:
         return (await self._call("POST", "/selftest", json={"targets": targets}, timeout=60))["checks"]
 

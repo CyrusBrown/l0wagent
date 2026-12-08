@@ -27,7 +27,8 @@
   Tailscale HTTPS) or an ntfy topic; approvals and new sign-ins notify by default; quiet hours.
   ntfy sends titles only unless you turn previews on, and takes an optional access token: on the
   public ntfy server anyone who knows a topic's name can read it.
-- **Updates**: a banner shows a new release. If you turned on updating from the web app when you installed
+- **Updates**: a banner shows a new release. Settings → Advanced → System → **Update channel** picks stable (releases) or
+  edge (every build of main, with the commits it adds as its notes); going back to stable waits for the next release. If you turned on updating from the web app when you installed
   (`./l0w ops enable-updates`), the banner has **Update now**: the assistant finishes what it's doing first (up to an hour,
   Settings → Advanced → System), then the app updates and restarts by itself, and the banner says how it went. Otherwise, or
   as a fallback, apply it on the server with `./l0w update`, which waits

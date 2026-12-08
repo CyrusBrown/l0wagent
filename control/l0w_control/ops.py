@@ -33,7 +33,7 @@ from . import __version__
 from .api import schemas as s
 from .auth import iso, parse, utcnow
 from .backends.base import BadRequest, Conflict, NotFound
-from .updates import blockers, draining, set_drain
+from .updates import blockers, draining, edge_sha, set_drain
 
 log = logging.getLogger("l0w.ops")
 
@@ -195,7 +195,9 @@ class Ops:
             self._state(version, "updating", "Downloading the new version")
             since = self.now()
             try:
-                await self.client.call("POST", "/v0/update", {"version": version}, timeout=60)  # type: ignore[union-attr]
+                # An edge build is pulled by its tag; ops allows it because the owner picked the edge channel.
+                body = {"version": _tag(version), "channel": self.updates.channel()}
+                await self.client.call("POST", "/v0/update", body, timeout=60)  # type: ignore[union-attr]
             except OpsError as e:
                 raise _Failed(e.detail or e.code) from e
             await self._wait_started(version, since)
@@ -228,14 +230,14 @@ class Ops:
         while True:
             self._beat()
             r = self._read_result()
-            if r and r.get("tag") == version and (parse(r.get("started_at")) or since) >= since - timedelta(seconds=5):
+            if r and r.get("tag") == _tag(version) and (parse(r.get("started_at")) or since) >= since - timedelta(seconds=5):
                 return
             try:
                 st = await self.client.call("GET", "/v0/status", timeout=15)  # type: ignore[union-attr]
             except OpsError:
                 st = {}
             prog = st.get("update_progress") or {}
-            if prog.get("version") == version:
+            if prog.get("version") == _tag(version):
                 if prog.get("phase") == "failed":
                     raise _Failed(str(prog.get("error") or "ops couldn't start the update"))
                 if prog.get("phase") == "updater_started":
@@ -259,12 +261,12 @@ class Ops:
         while True:
             self._beat()
             r = self._read_result()
-            finished = parse(r.get("finished_at")) if r and r.get("tag") == version else None
+            finished = parse(r.get("finished_at")) if r and r.get("tag") == _tag(version) else None
             if r and finished and finished >= since - timedelta(seconds=5):
                 if r.get("ok"):
                     return self._finish(version, True)
                 raise _Failed(_tail(str(r.get("tail") or "")) or "The updater failed.")
-            if __version__ == version and not (r and r.get("tag") == version and not r.get("finished_at")):
+            if __version__ == version and not (r and r.get("tag") == _tag(version) and not r.get("finished_at")):
                 return self._finish(version, True)  # this is the new release, and no updater is still working
             if self.now() >= give_up:
                 raise _Failed("The update didn't finish within 45 minutes. Check the server (./l0w ps), and run ./l0w update if it stopped half way.")
@@ -566,3 +568,7 @@ def _tail(text: str, n: int = 600) -> str:
     text = text.strip()
     return text[-n:] if len(text) > n else text
 
+
+def _tag(version: str) -> str:
+    """The image tag an offered version is pulled by: `edge` for an edge build (0.8.1-edge.<sha>), else the version."""
+    return "edge" if edge_sha(version) else version

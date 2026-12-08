@@ -83,8 +83,21 @@ function ThreadTypeSlot({ t }: { t: S['Thread'] }) {
   return <div className="thread-ext"><ExtSlot ext={hit.ext} element={hit.item.element} context={{ thread_id: t.id }} /></div>
 }
 
+function autoReplyActive(t: S['Thread']): boolean {
+  if (t.auto_reply === 'on') return true
+  if (t.auto_reply === 'until' && t.auto_reply_until) return Date.parse(t.auto_reply_until) > Date.now()
+  return false
+}
+
 function ThreadHead({ t, messages, filesOpen, toggleFiles, friend }: { t: S['Thread']; messages: number; filesOpen: boolean; toggleFiles: () => void; friend?: S['Friend'] }) {
   const project = useProject(t.project ?? '')
+  const patch = usePatchThread(t.id)
+  const autoOn = autoReplyActive(t)
+  const autoTitle = t.auto_reply === 'on'
+    ? 'Auto-reply is on for every message (click to turn off)'
+    : autoOn && t.auto_reply_until
+      ? `Auto-reply is on until ${new Date(t.auto_reply_until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} (click to turn off)`
+      : 'Turn on auto-reply for 1 hour (automatically starts Reply now when you message)'
   if (t.type === 'peer') {
     const address = friend?.address ?? t.title
     return (
@@ -108,9 +121,18 @@ function ThreadHead({ t, messages, filesOpen, toggleFiles, friend }: { t: S['Thr
           {t.project ? <Link to={`/p/${t.project}`}>{project.data?.name ?? t.project}</Link> : 'General'}
           {' · '}{messages} messages · started {new Date(t.created_at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}
           {t.status === 'archived' && ' · archived'}
+          {autoOn && (t.auto_reply === 'on' ? ' · auto-reply on' : ' · auto-reply 1h')}
         </div>
       </div>
       <div className="btns" style={{ flex: 'none' }}>
+        <button
+          className={`btn small pill-btn ${autoOn ? 'pressed' : ''}`}
+          title={autoTitle}
+          disabled={patch.isPending}
+          onClick={() => patch.mutate(autoOn ? { auto_reply: 'off' } : { auto_reply: 'until', auto_reply_hours: 1 })}
+        >
+          {autoOn ? (t.auto_reply === 'on' ? 'Auto-reply' : 'Auto-reply · 1h') : 'Auto-reply'}
+        </button>
         {t.project && <button className={`btn small pill-btn ${filesOpen ? 'pressed' : ''}`} onClick={toggleFiles}>Files</button>}
         <ThreadMenu t={t} />
       </div>
@@ -136,6 +158,12 @@ function ThreadMenu({ t }: { t: S['Thread'] }) {
           {mode === 'menu' && <>
             <button onClick={() => setMode('rename')}>Rename</button>
             <button onClick={() => setMode('move')}>Move to project</button>
+            {t.type !== 'peer' && <>
+              <button onClick={() => { patch.mutate({ auto_reply: 'until', auto_reply_hours: 1 }); done() }}>Auto-reply for 1 hour</button>
+              <button onClick={() => { patch.mutate({ auto_reply: t.auto_reply === 'on' ? 'off' : 'on' }); done() }}>
+                {t.auto_reply === 'on' ? 'Turn off auto-reply' : 'Auto-reply always'}
+              </button>
+            </>}
             <button onClick={() => { patch.mutate({ pinned: !t.pinned }); done() }}>{t.pinned ? 'Unpin' : 'Pin'}</button>
             <button onClick={() => { patch.mutate({ status: t.status === 'archived' ? 'open' : 'archived' }); done() }}>{t.status === 'archived' ? 'Unarchive' : 'Archive'}</button>
           </>}

@@ -23,7 +23,7 @@ Errors are `{"error": code, "detail": text}` with a 4xx (5xx for ops' own faults
   - Git: https only, no credentials, public addresses only (`OPS_ALLOW_PRIVATE_HOSTS=1` allows a LAN git server), a bare cache per URL under `extensions/.cache/`, `git fetch` of the commit, `rev-parse` must give back the same full commit, `git archive` of the tree (or of `path`) read with Python's tarfile (regular files and folders only: no symlinks, hard links, devices, absolute or `..` names; 100 MB and 20000 files at most), then an atomic swap into `extensions/NAME`, with `.l0w-source.json` beside the files. No hooks run. It replaces only an extension ops installed itself.
   - The checkout must hold `extension.toml` naming `NAME`.
 - `POST /v0/extensions/remove {name}`: only what ops installed (has `.l0w-source.json`). For `owner` it also drops the `.ops.toml` entry; for `toml` the owner's own file is read-only here and its entry stays (the response says so).
-- `POST /v0/update {version}`: only when ops-docker is on. `version` must be a real release (the repository's releases list, `edge` only on the edge channel); then ops-docker pulls the images and starts the updater. Returns `{started: true}` at once; progress is in `/v0/status`.
+- `POST /v0/update {version, channel?}`: only when ops-docker is on. `version` must be a real release (the repository's releases list), or `edge` on the edge channel: the install's (`L0W_VERSION`), or `channel: "edge"` from control when the owner picked edge in Settings; then ops-docker pulls the images and starts the updater. Returns `{started: true}` at once; progress is in `/v0/status`.
 
 Installs and removals are serialized by a lock.
 

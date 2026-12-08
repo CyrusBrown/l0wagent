@@ -162,7 +162,7 @@ def test_update_drains_waits_for_idle_then_asks_ops(ops, monkeypatch):
     assert "run #7" in info(ops)["applying"]["step"]
     waiting.clear()
     wait_for(lambda: ops.fake.bodies("/v0/update"), "ops being asked")
-    assert ops.fake.bodies("/v0/update") == [{"version": "9.9.9"}]
+    assert ops.fake.bodies("/v0/update") == [{"version": "9.9.9", "channel": "stable"}]
     wait_for(lambda: info(ops)["applying"] and info(ops)["applying"]["state"] == "restarting", "the restart step")
     assert draining(ops.be.db) is not None  # still drained while the stack is replaced
     # The updater finishes (it wrote its result into the extensions folder); control's new process reads it.
@@ -543,3 +543,93 @@ def test_without_ops_a_service_extension_is_listed_but_nothing_installs(hw):
     got = {x["address"]: x for x in ok(hw.c.get("/api/membership/services"))}[BOARD]
     assert got["extension"]["commit"] == COMMIT_A and got["extension_state"] == "off" and got["extension_enabled"] is True
     assert hw.be.db.q1("SELECT doc_json FROM hub_services WHERE address=?", (BOARD,))["doc_json"]  # the signed document is kept for later
+
+
+# ── the update channel (Settings → Advanced → System) ──────────────────────
+EDGE_OLD, EDGE_NEW = "a" * 40, "b" * 40
+
+
+def github(release: str = "v0.8.1", head: str = EDGE_NEW):
+    """GitHub's answers: the latest release, main's last successful image build, and the commits between two builds."""
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.path)
+        if request.url.path.endswith("/releases/latest"):
+            return httpx.Response(200, json={"tag_name": release, "body": "Release notes", "html_url": "https://github.com/x/releases/" + release})
+        if request.url.path.endswith("/actions/workflows/release.yml/runs"):
+            assert request.url.params["branch"] == "main" and request.url.params["status"] == "success"
+            return httpx.Response(200, json={"workflow_runs": [{"head_sha": head}]})
+        if "/compare/" in request.url.path:
+            return httpx.Response(200, json={"html_url": "https://github.com/x/compare", "commits": [
+                {"commit": {"message": "First change\n\nbody"}}, {"commit": {"message": "Second change"}}]})
+        return httpx.Response(404)
+    return handler, seen
+
+
+@pytest.fixture
+def gh(monkeypatch):
+    state = {"handler": github()[0]}
+    real = httpx.AsyncClient
+    def client(**kw):  # GitHub calls get the fake; ops' client keeps its own transport
+        kw.setdefault("transport", httpx.MockTransport(lambda r: state["handler"](r)))
+        return real(**kw)
+    monkeypatch.setattr(httpx, "AsyncClient", client)
+    return state
+
+
+def channel(w, value: str):
+    return w.c.patch("/api/settings/advanced", json={"values": {"UPDATE_CHANNEL": value}})
+
+
+def check(w) -> dict:
+    w.run(w.be.updates.check(force=True))
+    return info(w)
+
+
+def test_update_channel_is_a_choice_in_advanced(ops):
+    row = next(a for a in ok(ops.c.get("/api/settings/advanced")) if a["key"] == "UPDATE_CHANNEL")
+    assert row["kind"] == "choice" and row["choices"] == ["stable", "edge"] and row["group"] == "System" and row["value"] == "stable"
+    assert channel(ops, "nightly").status_code in (400, 422)
+    assert ok(channel(ops, "edge")) and info(ops)["channel"] == "edge"
+
+
+def test_edge_offers_the_newest_build_with_its_commits(ops, gh, monkeypatch):
+    monkeypatch.setattr("l0w_control.updates.__version__", f"0.8.1-edge.{EDGE_OLD[:7]}")
+    assert check(ops)["available"] is False  # stable: 0.8.1 isn't newer than the release this edge build follows
+    ok(channel(ops, "edge"))
+    assert info(ops)["available"] is False  # nothing offered until the next check on the new channel
+    got = check(ops)
+    assert got["available"] is True and got["latest"] == f"0.8.1-edge.{EDGE_NEW[:7]}" and got["channel"] == "edge"
+    assert got["notes"] == "- Second change\n- First change" and got["url"] == "https://github.com/x/compare"
+    # The newest build is this one: nothing to offer.
+    monkeypatch.setattr("l0w_control.updates.__version__", f"0.8.1-edge.{EDGE_NEW[:7]}")
+    assert check(ops)["available"] is False
+    # A release install moves to edge at once; a development build never does.
+    monkeypatch.setattr("l0w_control.updates.__version__", "0.8.1")
+    assert check(ops)["available"] is True
+    monkeypatch.setattr("l0w_control.updates.__version__", "0.5.0-dev")
+    assert check(ops)["available"] is False
+
+
+def test_back_to_stable_waits_for_the_next_release(ops, gh, monkeypatch):
+    monkeypatch.setattr("l0w_control.updates.__version__", f"0.8.1-edge.{EDGE_OLD[:7]}")
+    ok(channel(ops, "stable"))
+    assert check(ops)["available"] is False
+    gh["handler"] = github(release="v0.8.2")[0]
+    got = check(ops)
+    assert got["available"] is True and got["latest"] == "0.8.2" and got["notes"] == "Release notes"
+
+
+def test_update_now_on_edge_pulls_the_edge_tag(ops, gh, monkeypatch):
+    monkeypatch.setattr("l0w_control.updates.__version__", f"0.8.1-edge.{EDGE_OLD[:7]}")
+    ok(channel(ops, "edge"))
+    new = check(ops)["latest"]
+    ok(apply(ops, new))
+    wait_for(lambda: ops.fake.bodies("/v0/update"), "ops being asked")
+    assert ops.fake.bodies("/v0/update") == [{"version": "edge", "channel": "edge"}]
+    wait_for(lambda: info(ops)["applying"] and info(ops)["applying"]["state"] == "restarting", "the restart step")
+    (ops.fake.dir / ".l0w-update.json").write_text(json.dumps({"tag": "edge", "started_at": auth.iso(auth.utcnow()), "finished_at": auth.iso(auth.utcnow() + timedelta(seconds=30)),
+                                                              "ok": True, "before": "x", "after": new, "tail": "Updated."}))
+    done = wait_for(lambda: info(ops)["last_result"], "the result")
+    assert done["ok"] is True and done["version"] == new

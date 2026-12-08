@@ -92,9 +92,10 @@ NOT_TEXT = {
     "runs": {"kind", "why", "provider", "tier", "status", "end_reason", "workspace_head", "bucket", "reviewer_mode", "switch_tier", "level", "reviewer_provider", "reviewer_tier"},
     "secret_reads": {"how"}, "security_alerts": {"session_id", "status"},
     "shelf_items": {"volume", "path", "mode", "added_by", "last_sha256"}, "suggestions": {"kind", "target_kind", "status"},
-    "tasks": {"status"}, "threads": {"type", "status", "created_by"}, "usage_ledger": {"provider", "who", "bucket"},
-    "usage_snapshots": {"provider", "source", "error"}, "wakeups": {"provider", "tier", "kind", "created_by", "status"},
+    "tasks": {"status"}, "threads": {"type", "status", "created_by", "auto_reply", "auto_reply_until"}, "usage_ledger": {"provider", "who", "bucket"},
+    "usage_snapshots": {"provider", "source", "error"}, "wakeups": {"provider", "tier", "kind", "created_by", "status", "check_script"},
     "harness_news": {"date", "title", "body"}, "chats": {"provider", "tier", "status", "context_thread_ids"}, "timeline_items": {"kind"},
+    "workspace_docs": {"path"}, "reminders": {"status", "created_by"},
 }
 # Labels of devices and clients (not prose), by (table, column), so a new label column still has to be looked at.
 LABELS = {("passkeys", "label"), ("auth_sessions", "label"), ("api_tokens", "label"), ("push_subscriptions", "label"), ("oauth_clients", "name"),

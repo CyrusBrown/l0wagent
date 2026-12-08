@@ -201,4 +201,21 @@ and a separate **Correction:** line when you correct an earlier message. Bold on
 Runs on Google AI Pro now use Antigravity CLI (`agy`) instead of Gemini CLI, with the Gemini 4 models (Hydrogen, Neon, Carbon)
 and the Orchestrator. agy has no separate system prompt, so on those runs control's instructions arrive at the top of your
 first message; they carry the same weight as on Claude. Its tools have their own names (for example `run_command`)."""),
+    ("2026-12-07", "Shared memory across all providers, `assistant memory`, and wrap-up reminders", """\
+Memory and run tooling now work the same across Claude Code, opencode and Antigravity CLI (`agy`):
+- Every brief now opens with a compact snapshot of `/workspace/NOW.md`, `knowledge/user.md` and `knowledge/INDEX.md`
+  plus active project docs (`projects/<slug>.md`) when claims or the wakeup reference a project; `CLAUDE.md` is loaded
+  explicitly on every runtime and Claude's private auto-memory is off so nothing is siloed.
+- New `assistant memory` commands: `assistant memory list`, `assistant memory read SLUG`,
+  `assistant memory save SLUG --summary "…" [--status verified|assumed] [--source "…"] [--append] TEXT|-`
+  (writes `/workspace/knowledge/<slug>.md`, updates `knowledge/INDEX.md`, and flags similar existing notes to avoid duplicates),
+  and `assistant memory search "…"`. `assistant search "…"` now also searches `/workspace` (`--kind file`) with multi-word matching.
+- New commands: `assistant can` (one-shot sheet of secrets, MCP tools, egress rules, extensions and limits),
+  `assistant remind at TIME "…" [--thread N]` / `list` / `cancel ID` (zero-cost reminders for the owner),
+  `assistant wake at … --if SCRIPT` (skip wakeup with zero tokens when the script exits non-zero), and
+  `assistant job start … --wake-when-done` (wake automatically when a background job ends; dead jobs also show in "Since your last run").
+- Hook improvements: control warns you at ~80% budget and ~10 min before the deadline to wrap up memory, flags repeated tool
+  loops / consecutive errors / oversized outputs, appends a 1-line `[run #N: used/budget pts · X min left]` footer to hook
+  deliveries, and preserves run facts across compaction on both Claude Code and opencode. Substantive wakeups that end cleanly
+  without updating `NOW.md` or `journal/` are resumed once to wrap up, and monthly providers get a built-in Weekly memory tidy."""),
 ]

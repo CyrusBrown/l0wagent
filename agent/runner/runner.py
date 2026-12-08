@@ -249,18 +249,22 @@ def claude_argv(req: SessionRequest, system_file: Path) -> list[str]:
     return argv
 
 
-def opencode_config(system_file: Path, reviewer: bool = False, mcp: dict[str, dict] | None = None) -> dict:
+def opencode_config(system_file: Path, reviewer: bool = False, mcp: dict[str, dict] | None = None, workspace: Path | None = None) -> dict:
     """opencode's config for one session: our system prompt as the `l0w` agent, the delivery
     plugin (not for the reviewer), no prompts for permissions, no sharing or self-updates."""
-    # No AGENTS.md is seeded: opencode 1.18 falls back to CLAUDE.md when there's none (an AGENTS.md
-    # would replace it) and finds skills in .claude/skills/**/SKILL.md, so the seed works as is.
+    # Pass /workspace/CLAUDE.md explicitly in `instructions` so an accidental AGENTS.md can never
+    # shadow the shared manual; opencode also finds skills in .claude/skills/**/SKILL.md.
     permission = {"*": "allow", "external_directory": "allow"}
     if reviewer:
         permission.update(edit="deny")
     cfg: dict = {"$schema": "https://opencode.ai/config.json", "autoupdate": False, "share": "disabled", "permission": permission,
                  "agent": {"l0w": {"mode": "primary", "prompt": "{file:" + str(system_file) + "}"}}}
-    if not reviewer and OPENCODE_PLUGIN.is_file():
-        cfg["plugin"] = [f"file://{OPENCODE_PLUGIN}"]
+    if not reviewer:
+        manual = (workspace if workspace is not None else WORKSPACE) / "CLAUDE.md"
+        if manual.is_file():
+            cfg["instructions"] = [str(manual)]
+        if OPENCODE_PLUGIN.is_file():
+            cfg["plugin"] = [f"file://{OPENCODE_PLUGIN}"]
     if mcp and not reviewer:
         cfg["mcp"] = {n: {"type": "remote", **v, "enabled": True} for n, v in mcp.items()}
     return cfg
@@ -290,8 +294,24 @@ def agy_settings() -> dict:
     }
 
 
-def agy_prompt_line(prompt: str, system_append: str, resumed: bool) -> bytes:
-    text = f"{system_append.strip()}\n\n---\n\n{prompt}" if (not resumed and system_append.strip()) else prompt
+MANUAL_MAX_CHARS = 16_000
+
+
+def agy_prompt_line(prompt: str, system_append: str, resumed: bool, manual_path: Path | None = None) -> bytes:
+    parts: list[str] = []
+    if not resumed:
+        if system_append.strip():
+            parts.append(system_append.strip())
+        if manual_path is not None and manual_path.is_file():
+            try:
+                manual = manual_path.read_text(errors="replace").strip()
+                if manual:
+                    if len(manual) > MANUAL_MAX_CHARS:
+                        manual = manual[:MANUAL_MAX_CHARS] + "\n… [manual truncated; read /workspace/CLAUDE.md for the rest]"
+                    parts.append("## Your manual (/workspace/CLAUDE.md)\n\n" + manual)
+            except OSError:
+                pass
+    text = ("\n\n---\n\n".join(parts) + "\n\n---\n\n" + prompt) if parts else prompt
     return (json.dumps({"event": "user", "message": {"content": text}}) + "\n").encode()
 
 
@@ -551,7 +571,7 @@ async def _run_session(sid: str, req: SessionRequest) -> None:
             err_task = asyncio.create_task(read_stderr())
             watch_task = asyncio.create_task(_watch_cli(sid, f, lambda: proc))
             assert proc.stdin and proc.stdout
-            stdin_payload = agy_prompt_line(prompt, req.system_append, bool(req.resume_session)) if gemini else prompt.encode()
+            stdin_payload = agy_prompt_line(prompt, req.system_append, bool(req.resume_session), manual_path=WORKSPACE / "CLAUDE.md") if gemini else prompt.encode()
             proc.stdin.write(stdin_payload)
             await proc.stdin.drain()
             proc.stdin.close()
@@ -1179,6 +1199,42 @@ async def procs(pids: str = "", x_runner_token: str | None = Header(None)):
             except PermissionError:
                 alive.append(int(p))
     return {"alive": alive}
+
+
+class CheckRequest(BaseModel):
+    script: str
+    timeout: int = 60
+
+
+@app.post("/check")
+async def run_check(req: CheckRequest, x_runner_token: str | None = Header(None)):
+    """Run a wakeup's `--if <script>` check inside /workspace with no model tokens.
+    Exit 0 = wakeup should run; non-zero = skip wakeup."""
+    _auth(x_runner_token)
+    raw = (req.script or "").strip()
+    if not raw or raw.startswith("/") or ".." in Path(raw).parts or "\x00" in raw:
+        raise HTTPException(400, "check script must be a relative path under /workspace")
+    ws = WORKSPACE.resolve()
+    target = (ws / raw).resolve()
+    try:
+        target.relative_to(ws)
+    except ValueError:
+        raise HTTPException(400, "check script escapes /workspace") from None
+    if not target.is_file():
+        return {"ok": False, "returncode": 127, "output": f"check script not found: {raw}"}
+    env = {k: v for k, v in os.environ.items() if k != "RUNNER_TOKEN"}
+    timeout = max(5, min(int(req.timeout or 60), 120))
+    proc = await asyncio.create_subprocess_exec(
+        "bash", str(target), cwd=WORKSPACE, env=env, start_new_session=True,
+        stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+    )
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout)
+    except TimeoutError:
+        await _terminate(proc, grace=2)
+        return {"ok": False, "returncode": 124, "output": f"check script timed out after {timeout}s"}
+    text = out.decode(errors="replace").strip()[-2000:]
+    return {"ok": proc.returncode == 0, "returncode": proc.returncode, "output": text}
 
 
 @app.get("/health")

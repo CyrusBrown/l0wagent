@@ -55,6 +55,7 @@ from ..scheduler import Scheduler, wakeup_model
 from ..shelf import Shelf
 from ..updates import Updates
 from ..vault import Vault
+from ..workspace_index import WorkspaceIndex
 from .base import Backend, BadRequest, Conflict, NotFound
 
 log = logging.getLogger("l0w.backend")
@@ -91,6 +92,7 @@ class SqliteBackend(Backend):
         self.conv.integrations = self.integrations
         self.runs_mgr = RunManager(self.env, self.db, self.settings, self.live, self.runner, self.egress, self.usage, self.conv, self.vault, self.budgets)
         self.scheduler = Scheduler(self.db, self.settings, self.budgets, self.runs_mgr, self.live)
+        self.scheduler.conv = self.conv
         self.routines.scheduler = self.scheduler
         self.scheduler.housekeeping.append(self._housekeeping)
         self.reviewer = Reviewer(self.db, self.settings, self.budgets, self.runner, self.live, self.vault.redact)
@@ -102,10 +104,16 @@ class SqliteBackend(Backend):
         self._last_jobs_check = 0.0
         self.inbox_dir = os.environ.get("L0W_INBOX_DIR", "/work/_inbox")
         self.storage = Storage({"workspace": Path(os.environ.get("L0W_WORKSPACE_DIR", "/workspace")), "work": Path(os.environ.get("L0W_WORK_DIR", "/work"))})
+        self.workspace_index = WorkspaceIndex(self.db, self.storage, self.vault.redact)
+        self.runs_mgr.storage = self.storage
+        self.runs_mgr.workspace_index = self.workspace_index
+        self.conv.workspace_index = self.workspace_index
         self.disk = DiskUsage(self.env.data_dir, self.db.path, {"workspace": self.storage.roots["workspace"], "work": self.storage.roots["work"]})
         self.shelf_ = Shelf(self.db, self.live, self.storage, self.env.data_dir / "shelf")
         self.jobs_ = Jobs(self.db, self.live, self.storage, self.vault.redact)
-        self.updates = Updates(self.db)
+        self.jobs_.on_ended = self.scheduler.plan_job_wake
+        self.runs_mgr.jobs = self.jobs_
+        self.updates = Updates(self.db, self.settings)
         self.notifier = Notifier(self.db, self.env.data_dir)
         self.notifier.vault = self.vault
         self.notifier.app_settings = self.settings
@@ -504,7 +512,30 @@ class SqliteBackend(Backend):
         return self.conv.thread_items(thread_id, before, limit)
 
     def post_message(self, thread_id, req: s.MessageCreate):
-        return self.conv.post_owner_message(thread_id, req.body, req.upload_ids, req.idempotency_key)
+        msg = self.conv.post_owner_message(thread_id, req.body, req.upload_ids, req.idempotency_key)
+        self._maybe_auto_reply(thread_id)
+        return msg
+
+    def _maybe_auto_reply(self, thread_id: int) -> None:
+        """If auto-reply is active on this thread and no run is going, start a Reply-now run."""
+        row = self.db.q1("SELECT type, auto_reply, auto_reply_until FROM threads WHERE id=?", (thread_id,))
+        if not row or row["type"] == "peer":
+            return
+        mode = row["auto_reply"] or "off"
+        if mode == "off":
+            return
+        if mode == "until":
+            until = parse(row["auto_reply_until"])
+            if not until or until <= utcnow():
+                self.db.ex("UPDATE threads SET auto_reply='off', auto_reply_until=NULL WHERE id=?", (thread_id,))
+                self.live.changed("thread", thread_id)
+                return
+        if self.runs_mgr.active_run_id() is not None or self.loop is None or not self.loop.is_running():
+            return
+        try:
+            self.reply_now(thread_id)
+        except (Conflict, BadRequest, RunnerError):
+            pass
 
     def recent_messages(self, sender, limit):
         return self.conv.recent_messages(sender, limit)
@@ -932,8 +963,10 @@ class SqliteBackend(Backend):
         posted = [s.RunThread(thread_id=r["id"], title=r["title"], messages=r["n"], last_at=parse(r["last_at"]))  # type: ignore[arg-type]
                   for r in self.db.q("SELECT t.id, t.title, count(*) n, max(m.created_at) last_at FROM messages m JOIN threads t ON t.id=m.thread_id "
                                      "WHERE m.run_id=? AND m.sender='assistant' GROUP BY t.id ORDER BY last_at DESC", (run_id,))]
+        raw_run = self.db.q1("SELECT brief_text, system_text FROM runs WHERE id=?", (run_id,)) or {}
         return s.RunDetail(run=run, claims=claims, threads=posted, changes=s.RunChanges(memory=memory, work=work, shelved=shelved, asks=asks, threads=threads),
-                           reviewer_mode=run.reviewer_mode, level=run.level)
+                           reviewer_mode=run.reviewer_mode, level=run.level,
+                           brief_text=raw_run.get("brief_text"), system_text=raw_run.get("system_text"))
 
     def timeline(self, run_id: int, view: str, kinds: list[str] | None, after: int | None) -> list[s.TimelineItem]:
         self.runs_mgr.run(run_id)

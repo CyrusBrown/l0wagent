@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Claude Code PostToolUse hook: delivers anything new for the agent mid-session as
-additionalContext, so it never has to poll. Must be fast and must never break a session:
-any failure exits 0 silently."""
+"""Agent CLI hook:
+- PostToolUse (default): delivers anything new for the agent mid-session as additionalContext.
+- PreCompact / SessionStart(compact): returns live run facts (budget left, deadline, open claims)
+  and shared /workspace memory pointers so compaction never wipes critical context.
+Must be fast and must never break a session: any failure exits 0 silently."""
 import hashlib
 import json
 import os
@@ -15,19 +17,49 @@ import urllib.request
 SKIP_S = 30
 _who = hashlib.sha1((os.environ.get("CONTROL_URL", "") + os.environ.get("AGENT_API_TOKEN", "")).encode()).hexdigest()[:10]
 STATE = os.path.join(os.environ.get("TMPDIR") or tempfile.gettempdir(), f"assistant-hook-failed-{_who}")
+COMPACT_FALLBACK = (
+    "Shared memory lives in /workspace: CLAUDE.md (manual), NOW.md (handoff), "
+    "knowledge/INDEX.md and knowledge/user.md (durable facts). Preserve active claims, "
+    "exact file paths, decisions, and any facts not yet saved via `assistant memory save`."
+)
+
+
+def _fetch(path: str) -> dict:
+    control = os.environ.get("CONTROL_URL", "http://control:8000").rstrip("/")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    req = urllib.request.Request(f"{control}/api/agent{path}", headers={"X-Agent-Token": os.environ.get("AGENT_API_TOKEN", "")})
+    with opener.open(req, timeout=3) as r:
+        return json.loads(r.read() or b"{}")
+
 
 try:
-    sys.stdin.read()
+    raw = sys.stdin.read()
+    ev = {}
+    if raw.strip():
+        try:
+            ev = json.loads(raw)
+        except ValueError:
+            ev = {}
+    event_name = ev.get("hook_event_name") if isinstance(ev, dict) else None
+    if event_name == "PreCompact" or (event_name == "SessionStart" and ev.get("source") == "compact"):
+        ctx = COMPACT_FALLBACK
+        try:
+            data = _fetch("/compact-context")
+            if data.get("text"):
+                ctx = data["text"]
+        except Exception:  # noqa: BLE001
+            pass
+        if event_name == "PreCompact":
+            print(json.dumps({"systemMessage": ctx}))
+        else:
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": ctx}}))
+        sys.exit(0)
     try:
         if time.time() - os.path.getmtime(STATE) < SKIP_S:
             sys.exit(0)
     except OSError:
         pass
-    control = os.environ.get("CONTROL_URL", "http://control:8000").rstrip("/")
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    req = urllib.request.Request(f"{control}/api/agent/inbox?hook=true", headers={"X-Agent-Token": os.environ.get("AGENT_API_TOKEN", "")})
-    with opener.open(req, timeout=3) as r:
-        body = (json.loads(r.read()).get("text") or "").strip()
+    body = (_fetch("/inbox?hook=true").get("text") or "").strip()
     if body:
         text = "[control notification]\n" + body + "\n\n(Handle this at a sensible point.)"
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": text}}))
