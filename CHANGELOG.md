@@ -41,6 +41,11 @@ Each release's section becomes its GitHub release notes, which the app shows in 
 - **Antigravity CLI mid-run delivery hooks:** registers a global `PreInvocation` hook in `~/.gemini/config/hooks.json`
   pointing at `assistant-hook` so owner messages, ask answers, reviewer interjections, loop warnings, and wrap-up
   reminders are injected between turns on Google AI Pro runs instead of staying queued.
+- Fixed: Antigravity CLI (`agy`) runs now record per-step token usage live on each `agent_response` step (and reconcile
+  the session total on `result` without double-counting), so the live budget bar, wrap-up reminder, and budget stop
+  trigger fire during the run instead of jumping at the end.
+- Fixed: reviewer context and mid-run updates now include both owner messages and assistant replies in chronological
+  order so the reviewer doesn't ask the assistant to re-answer questions it already replied to.
 
 ## 0.8.1
 

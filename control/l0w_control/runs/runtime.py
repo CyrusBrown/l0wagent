@@ -13,6 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..budgets import price
 from .endings import explain_error
 
 TOOL_TEXT_MAX = 300
@@ -259,6 +260,15 @@ class GeminiCli(ClaudeCode):
                 text = (su.get("text") or su.get("text_delta") or "").strip()
                 if text:
                     p.items.append(Item("text", _clip(text, RESULT_MAX)))
+                ru = su.get("usage") or {}
+                if isinstance(ru, dict):
+                    usage = {
+                        "input_tokens": int(ru.get("input_tokens") or 0),
+                        "output_tokens": int(ru.get("output_tokens") or 0),
+                        "cache_read_input_tokens": int(ru.get("cache_read_tokens") or 0),
+                    }
+                    if usage["input_tokens"] or usage["output_tokens"] or usage["cache_read_input_tokens"]:
+                        p.usage = (f"{p.session_id or 'agy'}:step:{su.get('step_index', 0)}", su.get("model") or "gemini-4-neon", usage)
             elif stype == "tool":
                 info = su.get("tool_info") or {}
                 name = info.get("name") or su.get("tool_name") or "tool"
@@ -284,10 +294,17 @@ class GeminiCli(ClaudeCode):
                 "output_tokens": int(ru.get("output_tokens") or 0),
                 "cache_read_input_tokens": int(ru.get("cache_read_tokens") or 0),
             }
-            if usage["input_tokens"] or usage["output_tokens"] or usage["cache_read_input_tokens"]:
-                p.usage = (f"{p.session_id or 'agy'}:{res.get('num_turns', 1)}", res.get("model") or "gemini-4-neon", usage)
+            model = res.get("model") or "gemini-4-neon"
+            has_usage = bool(usage["input_tokens"] or usage["output_tokens"] or usage["cache_read_input_tokens"])
+            cost_usd = None
+            if has_usage:
+                if res.get("_had_step_usage"):
+                    # Per-step usage already populated the ledger live; reconcile the session total without double-counting.
+                    cost_usd = price(model, usage)
+                else:
+                    p.usage = (f"{p.session_id or 'agy'}:{res.get('num_turns', 1)}", model, usage)
             text = (res.get("response") if ok else (res.get("error") or res.get("response"))) or status
-            p.result = {"ok": ok, "text": _keep_lines(text, RESULT_MAX), "turns": res.get("num_turns"), "cost_usd": None,
+            p.result = {"ok": ok, "text": _keep_lines(text, RESULT_MAX), "turns": res.get("num_turns"), "cost_usd": cost_usd,
                         "subtype": status, "usage": usage}
             if ok:
                 p.items.append(Item("control", f"Session finished: {_clip(text, 200)}", True, {"turns": res.get("num_turns"), "usage": usage}))

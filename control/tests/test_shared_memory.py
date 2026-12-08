@@ -168,6 +168,59 @@ def test_agy_preinvocation_hook_registration_and_payload(tmp_path: Path):
     assert json.loads(r.stdout.strip()) == {}
 
 
+def test_agy_live_per_step_usage_updates_budget_without_double_counting(env_be):
+    _, be = env_be
+    be.add_google_provider()
+    rid = add_run(be, provider="google-ai-pro", tier="google-ai-pro/gemini-4-neon/high", budget=25.0)
+    sid = be.db.ex(
+        "INSERT INTO run_sessions(run_id, runner_session, session_id, runtime, log_path, state, started_at) "
+        "VALUES(?, 'rs-agy', '', 'gemini-cli', '/tmp/rs-agy.ndjson', 'running', ?)",
+        (rid, be.db.now()),
+    )
+    from l0w_control.runs.manager import Session
+    sess = Session(sid, "rs-agy", 0, "", "gemini-cli")
+
+    flt = runner.AgyFilter("gemini-4-neon")
+    step1 = flt.process({
+        "event": "step_update",
+        "step_update": {
+            "conversation_id": "conv-94", "step_index": 1, "state": "DONE", "step_type": "agent_response",
+            "text_delta": "Working", "usage": {"input_tokens": 50_000, "output_tokens": 10_000, "cache_read_tokens": 200_000},
+        },
+    })
+    step2 = flt.process({
+        "event": "step_update",
+        "step_update": {
+            "conversation_id": "conv-94", "step_index": 2, "state": "DONE", "step_type": "agent_response",
+            "text_delta": "Done", "usage": {"input_tokens": 50_000, "output_tokens": 10_000, "cache_read_tokens": 200_000},
+        },
+    })
+    assert step1 is not None and step2 is not None
+    be.runs_mgr._process(rid, sess, step1, 10)
+    mid_used = be.runs_mgr.run(rid).used
+    assert mid_used > 0  # budget updates live after step 1, before result arrives
+
+    be.runs_mgr._process(rid, sess, step2, 10)
+    after_steps_used = be.runs_mgr.run(rid).used
+    assert after_steps_used > mid_used
+
+    # Final result reconciles total without double-counting the per-step usage
+    res = flt.process({
+        "event": "result",
+        "result": {
+            "conversation_id": "conv-94", "status": "SUCCESS", "response": "Done", "num_turns": 2,
+            "usage": {"input_tokens": 100_000, "output_tokens": 20_000, "cache_read_tokens": 400_000},
+        },
+    })
+    assert res is not None and res["result"].get("_had_step_usage") is True
+    be.runs_mgr._process(rid, sess, res, 10)
+    final_used = be.runs_mgr.run(rid).used
+    assert abs(final_used - after_steps_used) < 0.05
+    row = be.db.q1("SELECT input_tokens, output_tokens, cache_read_tokens, cost_final FROM usage_ledger WHERE session_id=?", (sid,))
+    assert row["input_tokens"] == 100_000 and row["output_tokens"] == 20_000 and row["cache_read_tokens"] == 400_000
+    assert row["cost_final"] == 1
+
+
 def test_opencode_plugin_declares_compaction_hook():
     src = (REPO / "agent" / "runner" / "opencode-plugin.js").read_text()
     assert "tool.execute.after" in src

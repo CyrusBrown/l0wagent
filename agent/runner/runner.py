@@ -370,6 +370,7 @@ class AgyFilter:
         self.model = AGY_MODEL_ALIAS.get(model, model) if model else ""
         self._text: dict[int, list[str]] = {}
         self._tool_started: set[int] = set()
+        self._had_step_usage = False
 
     def process(self, ev: dict) -> dict | None:
         kind = ev.get("event")
@@ -390,6 +391,11 @@ class AgyFilter:
                 full = "".join(self._text.pop(idx, []))
                 if full:
                     su["text"] = full
+                if not su.get("model") and self.model and self.model != "auto":
+                    su["model"] = self.model
+                ru = su.get("usage") or {}
+                if isinstance(ru, dict) and (ru.get("input_tokens") or ru.get("output_tokens") or ru.get("cache_read_tokens")):
+                    self._had_step_usage = True
                 return ev
             if stype == "tool":
                 if state != "DONE":
@@ -405,8 +411,11 @@ class AgyFilter:
             return ev
         if kind == "result":
             res = ev.get("result")
-            if isinstance(res, dict) and not res.get("model") and self.model and self.model != "auto":
-                res["model"] = self.model
+            if isinstance(res, dict):
+                if not res.get("model") and self.model and self.model != "auto":
+                    res["model"] = self.model
+                if self._had_step_usage:
+                    res["_had_step_usage"] = True
             return ev
         return ev
 
