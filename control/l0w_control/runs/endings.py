@@ -62,6 +62,8 @@ def stopped_sentence(stop_reason: str | None, end_reason: str | None = None) -> 
         return "Stopped: the server is updating."
     if "usage" in low or "reserve" in low or "ceiling" in low or end_reason == "usage":
         return "Stopped: usage reached your reserve."
+    if low in ("force-stopped by you", "force stopped by you"):
+        return "Force-stopped by you."
     if not r or low in ("stopped", "stopped by you"):
         return "Stopped by you."
     return f"Stopped: {r[:1].lower() + r[1:]}".rstrip(".") + "."

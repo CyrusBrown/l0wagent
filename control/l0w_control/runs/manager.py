@@ -36,7 +36,7 @@ from typing import TYPE_CHECKING
 from ..api import schemas as s
 from ..auth import iso, parse, utcnow
 from ..backends.base import BadRequest, Conflict, NotFound
-from ..budgets import GOOGLE_AI_PRO, GOOGLE_TOKEN, SUBSCRIPTION, UNIT, Budgets
+from ..budgets import GOOGLE_AI_PRO, SUBSCRIPTION, UNIT, Budgets, has_google_token
 from ..config import Env, Settings
 from ..db import Database
 from ..live import Live
@@ -79,6 +79,7 @@ def run_model(db: Database, row: dict) -> s.Run:
         status=row["status"], started_at=parse(row["started_at"]), ended_at=parse(row["ended_at"]), projects=projects,  # type: ignore[arg-type]
         bucket=row.get("bucket") or "allowance", level=row.get("level"), reviewer_mode=row.get("reviewer_mode") or "off",  # type: ignore[arg-type]
         wakeup_id=row.get("wakeup_id"), routine_id=row.get("routine_id"), goal=row.get("goal"), end_reason=row.get("end_reason"),
+        stop_requested_at=parse(row.get("stop_requested_at")),
         ending=ending(row["status"], row.get("end_reason"), row.get("stop_reason"), row.get("result")),
     )
 
@@ -110,6 +111,7 @@ class RunManager:
         self.jobs = None             # jobs.Jobs, attached by the backend (dead-job checks)
         self.tasks: dict[int, asyncio.Task] = {}
         self._bg: set[asyncio.Task] = set()
+        self._force_stopped: set[int] = set()
         self._start_lock = asyncio.Lock()
 
     def adapter(self, runtime: str | None) -> RuntimeAdapter:
@@ -265,8 +267,7 @@ class RunManager:
         sweep uses its ceiling instead of the weekly reserve). Google AI Pro: Antigravity CLI's Google
         login (or USAGE_UNKNOWN_POLICY=allow). API: a key is saved."""
         if provider == GOOGLE_AI_PRO:
-            creds = self.env.agent_home / GOOGLE_TOKEN
-            if not creds.exists() and str(self.settings.get("USAGE_UNKNOWN_POLICY")).lower() != "allow":
+            if not has_google_token(self.env.agent_home) and str(self.settings.get("USAGE_UNKNOWN_POLICY")).lower() != "allow":
                 try:
                     h = await self.runner.health()
                     logged_in = bool(h.get("gemini_logged_in"))
@@ -720,6 +721,9 @@ class RunManager:
                 if row is None:
                     try:
                         await self._wait_until_set_up(run_id)
+                        if self._stop_requested(run_id):
+                            end_state = "failed_to_start"
+                            break
                         sess = await self._start_session(run_id)
                     except RunnerSettingUp as e:
                         if not self._stop_requested(run_id):
@@ -791,8 +795,20 @@ class RunManager:
                     return ("lost" if st["state"] == "lost" else "exited"), result
                 await asyncio.sleep(0.5)
             except RunnerIdle:
+                if run_id in self._force_stopped:
+                    try:
+                        st = await self.runner.session(sess.runner_session)
+                        if st["state"] != "running":
+                            return ("lost" if st["state"] == "lost" else "exited"), result
+                    except RunnerError:
+                        return "lost", result
+                    if not await self._signal(run_id, force=True):
+                        return "lost", result
                 continue  # a quiet stream, reconnected right away: not lost contact (issue #1)
             except RunnerError as e:
+                if run_id in self._force_stopped:
+                    self.timeline(run_id, Item("control", "Force-stopped while out of touch with the agent computer", True))
+                    return "lost", result
                 if e.status == 404:
                     self.timeline(run_id, Item("error", "The agent computer no longer has this session's log (it was probably reset). "
                                               "The run ends here; what the agent saved to memory is kept.", True))
@@ -1079,6 +1095,7 @@ class RunManager:
         assert run
         if run["status"] not in ACTIVE:
             return
+        self._force_stopped.discard(run_id)
         if run["stop_requested_at"]:
             status, reason = "stopped", run["stop_reason"] or "stopped"
         elif result and result.get("ok"):
@@ -1150,14 +1167,34 @@ class RunManager:
         return True
 
     # ── stopping and limits ────────────────────────────────────────────────
-    async def stop(self, run_id: int, reason: str = "stopped by you") -> s.Run:
+    async def stop(self, run_id: int, reason: str = "stopped by you", force: bool = False) -> s.Run:
         run = self.db.q1("SELECT * FROM runs WHERE id=?", (run_id,))
         if not run:
             raise NotFound(f"run {run_id}")
-        if run["status"] in ACTIVE and not run["stop_requested_at"]:
-            self.db.ex("UPDATE runs SET stop_requested_at=?, stop_reason=? WHERE id=?", (self.db.now(), reason, run_id))
-            self.timeline(run_id, Item("control", f"Stop requested: {reason}", True))
-            await self._signal(run_id, force=False)
+        if run["status"] not in ACTIVE:
+            return self.run(run_id)
+        if not run["stop_requested_at"]:
+            stop_reason = "force-stopped by you" if force and reason == "stopped by you" else reason
+            self.db.ex("UPDATE runs SET stop_requested_at=?, stop_reason=? WHERE id=?", (self.db.now(), stop_reason, run_id))
+            if not force:
+                self.timeline(run_id, Item("control", f"Stop requested: {reason}", True))
+                await self._signal(run_id, force=False)
+                self._run_changed(run_id)
+                return self.run(run_id)
+        if force:
+            if (run["stop_reason"] or "").lower() in ("", "stopped", "stopped by you") and reason == "stopped by you":
+                self.db.ex("UPDATE runs SET stop_reason=? WHERE id=?", ("force-stopped by you", run_id))
+            first_force = run_id not in self._force_stopped
+            self._force_stopped.add(run_id)
+            if first_force:
+                self.timeline(run_id, Item("control", "Force stop requested: killing the session", True))
+            signaled = await self._signal(run_id, force=True)
+            try:
+                await self.egress.release(f"run-{run_id}", f"run #{run_id} force-stopped")
+            except RunnerError:
+                pass
+            if not signaled and run_id not in self.tasks:
+                await self._finish(run_id, "lost", None)
             self._run_changed(run_id)
         return self.run(run_id)
 
@@ -1174,14 +1211,16 @@ class RunManager:
         self._run_changed(run_id)
         return self.run(run_id)
 
-    async def _signal(self, run_id: int, force: bool) -> None:
+    async def _signal(self, run_id: int, force: bool) -> bool:
         sess = self.db.q1("SELECT runner_session FROM run_sessions WHERE run_id=? AND state='running' ORDER BY id DESC LIMIT 1", (run_id,))
         if not sess:
-            return
+            return False
         try:
-            await self.runner.stop(sess["runner_session"], force=force)
+            res = await self.runner.stop(sess["runner_session"], force=force)
+            return bool(res.get("stopping"))
         except RunnerError as e:
             log.warning("runner stop failed: %s", e)
+            return False
 
     async def _monitor(self, run_id: int) -> None:
         last_usage = utcnow()
@@ -1193,6 +1232,9 @@ class RunManager:
                 return
             now = utcnow()
             if run["stop_requested_at"]:
+                if run_id in self._force_stopped:
+                    escalated = revoked = True
+                    continue
                 waited = (now - parse(run["stop_requested_at"])).total_seconds()  # type: ignore[operator]
                 grace = self.settings.get("STOP_GRACE_SECONDS")
                 if waited > grace and not escalated:

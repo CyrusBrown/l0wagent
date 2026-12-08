@@ -687,9 +687,16 @@ async def stop(sid: str, req: StopRequest | None = None, x_runner_token: str | N
     cur = _current
     if not cur or cur["id"] != sid or cur.get("proc") is None or cur["proc"].returncode is not None:
         return {"stopping": False}
+    sig = signal.SIGKILL if req and req.force else signal.SIGINT
     try:
-        os.killpg(cur["proc"].pid, signal.SIGKILL if req and req.force else signal.SIGINT)
+        os.killpg(cur["proc"].pid, sig)
     except ProcessLookupError:
+        if req and req.force:
+            try:
+                cur["proc"].kill()
+            except ProcessLookupError:
+                return {"stopping": False}
+            return {"stopping": True}
         return {"stopping": False}
     return {"stopping": True}
 
@@ -814,8 +821,10 @@ async def auth_login_code(req: LoginCode, x_runner_token: str | None = Header(No
 
 GEMINI_DIR = Path.home() / ".gemini"
 # Where agy keeps its Google sign-in when told to use file storage (AGY_CLI_FORCE_FILE_TOKEN_STORAGE,
-# set in the image: the container has no keyring). Control reads the same path to see the agent is signed in.
-AGY_TOKEN = GEMINI_DIR / "jetski-standalone-oauth-token"
+# set in the image: the container has no keyring). Control reads the same paths to see the agent is signed in.
+# agy 1.5.23 writes ~/.gemini/antigravity-cli/antigravity-oauth-token; older builds used jetski-standalone-oauth-token.
+AGY_TOKEN = GEMINI_DIR / "antigravity-cli" / "antigravity-oauth-token"
+AGY_TOKENS = (AGY_TOKEN, GEMINI_DIR / "jetski-standalone-oauth-token")
 GOOGLE_AUTH_URL_RE = re.compile(r"https://accounts\.google\.com/[^\s\x1b\x07]+")
 ANSI_RE = re.compile(r"\x1b(?:\][^\x07]*\x07|\[[0-9;?><=]*[a-zA-Z]|\([A-Z0-9])")
 
@@ -824,15 +833,25 @@ def _strip_ansi(text: str) -> str:
     return ANSI_RE.sub("", text)
 
 
+def _agy_token_path() -> Path | None:
+    existing = [p for p in AGY_TOKENS if p.is_file()]
+    if not existing:
+        return None
+    return max(existing, key=lambda p: p.stat().st_mtime)
+
+
 def _agy_logged_in() -> bool:
-    return AGY_TOKEN.exists() or bool(os.environ.get("GEMINI_API_KEY"))
+    return _agy_token_path() is not None or bool(os.environ.get("GEMINI_API_KEY"))
 
 
 def _token_mtime() -> float | None:
-    try:
-        return AGY_TOKEN.stat().st_mtime
-    except OSError:
-        return None
+    mtimes: list[float] = []
+    for p in AGY_TOKENS:
+        try:
+            mtimes.append(p.stat().st_mtime)
+        except OSError:
+            pass
+    return max(mtimes) if mtimes else None
 
 
 def _agy_usage() -> str:
@@ -876,8 +895,9 @@ async def auth_gemini_login(x_runner_token: str | None = Header(None)):
         raise HTTPException(409, "a session is running")
     if _login.get("proc") and _login["proc"].returncode is None:
         _login["proc"].kill()
-    # Signing in again: drop the stored token so `agy` shows its login menu instead of the prompt.
-    AGY_TOKEN.unlink(missing_ok=True)
+    # Signing in again: drop any stored token so `agy` shows its login menu instead of the prompt.
+    for p in AGY_TOKENS:
+        p.unlink(missing_ok=True)
     master, slave = pty.openpty()
     # SSH_CONNECTION triggers agy's remote OOB Google OAuth flow (prints an auth URL & waits for a code).
     env = {**os.environ, "SSH_CONNECTION": "127.0.0.1 12345 127.0.0.1 22", "NO_BROWSER": "true",
@@ -1093,9 +1113,12 @@ async def consult(req: ConsultRequest, x_runner_token: str | None = Header(None)
         creds = await asyncio.to_thread(_reviewer_creds_in, pw) if pw and req.runtime == "claude-code" else None
         if pw and gemini:
             # The reviewer runs as its own user: give it a copy of agy's Google sign-in.
-            if AGY_TOKEN.is_file():
-                subprocess.run(_as_reviewer(pw, ["sh", "-c", f'umask 077; mkdir -p "$HOME/.gemini" && cat > "$HOME/.gemini/{AGY_TOKEN.name}"']),
-                               input=AGY_TOKEN.read_bytes(), check=False, timeout=30, capture_output=True)
+            tok = _agy_token_path()
+            if tok is not None:
+                rel = tok.relative_to(GEMINI_DIR)
+                dst_dir = f"$HOME/.gemini/{rel.parent}" if str(rel.parent) != "." else "$HOME/.gemini"
+                subprocess.run(_as_reviewer(pw, ["sh", "-c", f'umask 077; mkdir -p "{dst_dir}" && cat > "$HOME/.gemini/{rel}"']),
+                               input=tok.read_bytes(), check=False, timeout=30, capture_output=True)
         if pw:
             argv = _as_reviewer(pw, argv, list(env))
         proc = await asyncio.create_subprocess_exec(*argv, cwd=home, env=env, start_new_session=True, limit=32 * 1024 * 1024,

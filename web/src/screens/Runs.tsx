@@ -76,7 +76,9 @@ export function Runs() {
                     <span>{pts(r.used)} / {pts(r.budget)} pts</span>
                     <div className="bar"><div style={{ width: `${Math.min(100, (r.used / (r.budget || 1)) * 100)}%` }} /></div>
                   </div>
-                  <span className={`pill ${STATUS[r.status][1]}`} style={{ justifySelf: 'end' }}>{STATUS[r.status][0]}</span>
+                  <span className={`pill ${(r.status === 'running' || r.status === 'starting') && r.stop_requested_at ? 'warn' : STATUS[r.status][1]}`} style={{ justifySelf: 'end' }}>
+                    {(r.status === 'running' || r.status === 'starting') && r.stop_requested_at ? 'Stopping' : STATUS[r.status][0]}
+                  </span>
                 </div>
               ))}
             </div>
@@ -126,12 +128,14 @@ export function Run() {
   const detailed = params.get('view') === 'detailed'
   const run = useRun(id)
   const stop = useStopRun()
+  const [stopRequestedId, setStopRequestedId] = useState<number | null>(null)
   const more = useAddRunBudget()
   if (run.isError) return <div className="page"><div className="error">Couldn't load run #{id}.</div></div>
   const d = run.data
   if (!d) return <div className="page" />
   const r = d.run
   const live = r.status === 'running' || r.status === 'starting'
+  const stopping = live && (Boolean(r.stop_requested_at) || stopRequestedId === r.id)
   const meta = [
     ['Why it woke', `${whyLabel(r)}${r.why_detail ? ` · ${r.why_detail}` : ''}`], ['Level', d.level ? cap(d.level) : '–'], ['Reviewer', cap(d.reviewer_mode)],
     ['Model', r.tier ? r.tier.split('/').map(cap).join(' · ') : '–'], ['Spends', r.bucket === 'reply' ? 'Reply budget' : r.bucket === 'sweep' ? 'Sweep' : 'Allowance'],
@@ -145,17 +149,28 @@ export function Run() {
         <div className="row-between" style={{ flexWrap: 'wrap' }}>
           <div className="row-start" style={{ gap: 10 }}>
             <h1>Run #{r.id}</h1>
-            <span className={`pill ${STATUS[r.status][1]} row-start`} style={{ gap: 6 }}>{live && <span className="dot working" style={{ width: 6, height: 6 }} />}{STATUS[r.status][0]}</span>
+            <span className={`pill ${stopping ? 'warn' : STATUS[r.status][1]} row-start`} style={{ gap: 6 }}>
+              {live && <span className="dot working" style={{ width: 6, height: 6 }} />}
+              {stopping ? 'Stopping' : STATUS[r.status][0]}
+            </span>
           </div>
           {live && (
             <div className="row-start" style={{ gap: 8 }}>
               <button className="btn small" title={`Give this run 10 more points (budget ${r.budget ?? 0} → ${(r.budget ?? 0) + 10})`}
-                disabled={more.isPending || stop.isPending} onClick={() => more.mutate({ id: r.id, add: 10 })}>+10 pts</button>
-              <button className="btn small" style={{ color: 'var(--badInk)' }} disabled={stop.isPending} onClick={() => stop.mutate(r.id)}>Stop</button>
+                disabled={more.isPending || stop.isPending || stopping} onClick={() => more.mutate({ id: r.id, add: 10 })}>+10 pts</button>
+              <button
+                className={stopping ? 'btn small danger' : 'btn small'}
+                style={stopping ? undefined : { color: 'var(--badInk)' }}
+                title={stopping ? 'Kill the run immediately (SIGKILL)' : 'Ask the run to stop cleanly'}
+                disabled={stop.isPending}
+                onClick={() => stop.mutate({ id: r.id, force: stopping }, { onSuccess: () => { if (!stopping) setStopRequestedId(r.id) } })}
+              >
+                {stopping ? 'Force stop' : 'Stop'}
+              </button>
             </div>
           )}
         </div>
-        {more.error && <div className="error" role="alert">{problem(more.error)}</div>}
+        {(more.error || stop.error) && <div className="error" role="alert">{problem(more.error ?? stop.error)}</div>}
         <div className="run-meta">
           {meta.map(([k, v]) => <div key={k} className="stack" style={{ gap: 3 }}><span className="k">{k}</span><span className="v">{v}</span></div>)}
           <div className="run-budget">

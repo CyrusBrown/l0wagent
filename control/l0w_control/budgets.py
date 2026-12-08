@@ -39,6 +39,7 @@ from __future__ import annotations
 import json
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, time, timedelta
+from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -63,7 +64,13 @@ GO_DEFAULT_MODELS = ["opencode-go/deepseek-v4.1-flash", "opencode-go/deepseek-v4
 # Google AI Pro (Antigravity CLI `agy` via Google OAuth): cheapest to heaviest.
 GEMINI_DEFAULT_MODELS = ["google-ai-pro/gemini-4-hydrogen", "google-ai-pro/gemini-4-neon", "google-ai-pro/gemini-4-carbon"]
 # agy's Google sign-in in the agent's home (file token storage; the runner writes it when the owner signs in).
-GOOGLE_TOKEN = ".gemini/jetski-standalone-oauth-token"
+# agy 1.5.23 writes ~/.gemini/antigravity-cli/antigravity-oauth-token; older builds used jetski-standalone-oauth-token.
+GOOGLE_TOKEN = ".gemini/antigravity-cli/antigravity-oauth-token"
+GOOGLE_TOKENS = (GOOGLE_TOKEN, ".gemini/jetski-standalone-oauth-token")
+
+
+def has_google_token(agent_home: Path) -> bool:
+    return any((agent_home / p).exists() for p in GOOGLE_TOKENS)
 # Older configs and Claude-style tiers ("sonnet/medium") on Go/Gemini map by size to the enabled list.
 GO_FAMILY_INDEX = {"haiku": 0, "sonnet": 1, "opus": 2}
 EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]

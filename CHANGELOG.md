@@ -26,6 +26,11 @@ Each release's section becomes its GitHub release notes, which the app shows in 
 - **Run brief inspector, project briefs, and capability sheet:** the Run screen now includes a collapsible
   **See what it was told** inspector for the exact brief and system prompt; active project docs in `projects/<slug>.md`
   are automatically included in briefs; and `assistant can` prints a compact capability sheet.
+- **Force stop on runs:** clicking **Stop** (on the Run screen or topbar) asks the run to finish cleanly and switches
+  the button to **Force stop**, which immediately kills the session (`SIGKILL`) and revokes its provider lease (also
+  available as `./l0w stop <id> --force`).
+- Fixed: Google AI Pro (`agy`) sign-in detection now checks `~/.gemini/antigravity-cli/antigravity-oauth-token` (falling
+  back to `~/.gemini/jetski-standalone-oauth-token`), fixing OAuth login timing out on `agy` 1.5.23's onboarding screen.
 
 ## 0.8.1
 

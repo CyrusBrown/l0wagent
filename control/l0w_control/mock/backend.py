@@ -74,6 +74,7 @@ class MockBackend(Backend):
         return s.Status(
             state="working" if running else "asleep", now=running.now if running else None, run_id=running.id if running else None,
             run_used=running.used if running else None, run_budget=running.budget if running else None,
+            run_stopping=bool(running and running.stop_requested_at),
             next_wakeup_at=_now().replace(hour=2, minute=0, second=0) + timedelta(days=1),
             budget=s.BudgetSummary(unit="pts", left=102, allowance=150, used_by_assistant=48, used_by_owner=300, used_by_chat=22, resets_at=_now() + timedelta(days=3)),
             usage=self._usage(), inbox_waiting=self.inbox_counts().waiting, reply_budget_left=14,
@@ -510,11 +511,14 @@ class MockBackend(Backend):
         self._changed("run", run_id, r)
         return r
 
-    def stop_run(self, run_id: int) -> s.Run:
+    def stop_run(self, run_id: int, force: bool = False) -> s.Run:
         r = self.run(run_id).run
         if r.status != "running":
             raise Conflict("not_running", f"run {run_id} is {r.status}")
-        r.status, r.ended_at, r.now, r.ending = "stopped", _now(), None, "Stopped by you."
+        now = _now()
+        r.status, r.ended_at, r.now = "stopped", now, None
+        r.stop_requested_at = r.stop_requested_at or now
+        r.ending = "Force-stopped by you." if force else "Stopped by you."
         self._changed("run", run_id, r)
         self._emit(s.LiveEvent(type="status", data=self.status().model_dump(mode="json")))
         return r

@@ -6128,6 +6128,11 @@ export interface components {
             /** End Reason */
             end_reason?: string | null;
             /**
+             * Stop Requested At
+             * @description When a stop was requested for this run, if any.
+             */
+            stop_requested_at?: string | null;
+            /**
              * Ending
              * @description How a finished run ended, as a plain sentence ('Stopped: 5-hour usage reached your reserve (70%).'). Null while it is active.
              */
@@ -6588,6 +6593,12 @@ export interface components {
             run_used?: number | null;
             /** Run Budget */
             run_budget?: number | null;
+            /**
+             * Run Stopping
+             * @description True once stop has been requested for the active run (next click force-stops).
+             * @default false
+             */
+            run_stopping?: boolean;
             /** Next Wakeup At */
             next_wakeup_at?: string | null;
             /** @description The worker provider's budget. */
@@ -8795,7 +8806,9 @@ export interface operations {
     };
     stop_run_api_runs__run_id__stop_post: {
         parameters: {
-            query?: never;
+            query?: {
+                force?: boolean;
+            };
             header?: never;
             path: {
                 run_id: number;

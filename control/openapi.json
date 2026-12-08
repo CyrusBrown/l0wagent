@@ -2626,6 +2626,16 @@
               "type": "integer",
               "title": "Run Id"
             }
+          },
+          {
+            "name": "force",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Force"
+            }
           }
         ],
         "responses": {
@@ -17522,6 +17532,19 @@
             ],
             "title": "End Reason"
           },
+          "stop_requested_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stop Requested At",
+            "description": "When a stop was requested for this run, if any."
+          },
           "ending": {
             "anyOf": [
               {
@@ -18698,6 +18721,12 @@
               }
             ],
             "title": "Run Budget"
+          },
+          "run_stopping": {
+            "type": "boolean",
+            "title": "Run Stopping",
+            "description": "True once stop has been requested for the active run (next click force-stops).",
+            "default": false
           },
           "next_wakeup_at": {
             "anyOf": [

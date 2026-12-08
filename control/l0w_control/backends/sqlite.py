@@ -25,7 +25,7 @@ from .. import __version__, network
 from .. import pause as pausing
 from ..api import schemas as s
 from ..auth import Auth, iso, parse, utcnow
-from ..budgets import GOOGLE_AI_PRO, GOOGLE_TOKEN, LEVELS, OPENCODE_GO, RUNTIME, SUBSCRIPTION, TIERS, Budgets
+from ..budgets import GOOGLE_AI_PRO, LEVELS, OPENCODE_GO, RUNTIME, SUBSCRIPTION, TIERS, Budgets, has_google_token
 from ..chat import Chats
 from ..config import Env, Settings, advanced_view
 from ..connector import Connector
@@ -233,7 +233,8 @@ class SqliteBackend(Backend):
         state = "working" if run else "asleep" if nxt else "dormant"
         return s.Status(
             state=state, now=run.now if run else None, run_id=run_id, run_used=run.used if run else None,  # type: ignore[arg-type]
-            run_budget=run.budget if run else None, next_wakeup_at=nxt.at if nxt else None, budget=self.budgets.budget_summary(pid), usage=self.usage.cached(),
+            run_budget=run.budget if run else None, run_stopping=bool(run and run.stop_requested_at),
+            next_wakeup_at=nxt.at if nxt else None, budget=self.budgets.budget_summary(pid), usage=self.usage.cached(),
             inbox_waiting=self.inbox_counts().waiting, reply_budget_left=self.budgets.reply_left(self.budgets.role("replier").provider),
             pause=self.pause_state() if pausing.active(self.db, self.budgets.now()) else None,
         )
@@ -986,8 +987,8 @@ class SqliteBackend(Backend):
     def start_run(self, req: s.RunStart) -> s.Run:
         return self._await(self.runs_mgr.start(req))
 
-    def stop_run(self, run_id: int) -> s.Run:
-        return self._await(self.runs_mgr.stop(run_id))
+    def stop_run(self, run_id: int, force: bool = False) -> s.Run:
+        return self._await(self.runs_mgr.stop(run_id, force=force))
 
     def add_run_budget(self, run_id: int, req: s.RunBudgetAdd) -> s.Run:
         return self.runs_mgr.add_budget(run_id, req.add)
@@ -1257,7 +1258,7 @@ class SqliteBackend(Backend):
                       else f"Usage unknown: {(u and u.error) or 'not read yet'}. The agent logs in to Claude on its own computer (see System).")
         elif r["kind"] == GOOGLE_AI_PRO:
             source = "ledger"
-            creds = (self.env.agent_home / GOOGLE_TOKEN).exists()
+            creds = has_google_token(self.env.agent_home)
             status = ("Signed in with Google (Antigravity CLI); usage tracked in the ledger at list rates."
                       if creds else "Not signed in to Google yet. Sign in with Google OAuth to run sessions on Google AI Pro.")
         elif r["kind"] == OPENCODE_GO:

@@ -83,6 +83,7 @@ class Status(Model):
     run_id: int | None = None
     run_used: float | None = None
     run_budget: float | None = None
+    run_stopping: bool = Field(False, description="True once stop has been requested for the active run (next click force-stops).")
     next_wakeup_at: datetime | None = None
     budget: BudgetSummary | None = Field(None, description="The worker provider's budget.")
     usage: UsageReading | None = None
@@ -706,6 +707,7 @@ class Run(Model):
     routine_id: int | None = None
     goal: str | None = Field(None, description="Owner's wakeup goal or custom instructions for this run.")
     end_reason: str | None = None
+    stop_requested_at: datetime | None = Field(None, description="When a stop was requested for this run, if any.")
     ending: str | None = Field(None, description="How a finished run ended, as a plain sentence ('Stopped: 5-hour usage reached your reserve (70%).'). Null while it is active.")
 
 

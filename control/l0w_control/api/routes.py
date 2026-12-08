@@ -401,8 +401,8 @@ def run_timeline(
 
 
 @api.post("/runs/{run_id}/stop", tags=["runs"])
-def stop_run(run_id: int, be: Be) -> s.Run:
-    return be.stop_run(run_id)
+def stop_run(run_id: int, be: Be, force: bool = False) -> s.Run:
+    return be.stop_run(run_id, force=force)
 
 
 @api.post("/runs/{run_id}/budget", tags=["runs"])

@@ -924,8 +924,9 @@ def cmd_wake(a) -> None:
 
 
 def cmd_stop(a) -> None:
-    call("POST", f"/runs/{a.id}/stop")
-    print(f"Stopping run #{a.id}.")
+    q = "?force=true" if getattr(a, "force", False) else ""
+    call("POST", f"/runs/{a.id}/stop{q}")
+    print(f"Force-stopping run #{a.id}." if q else f"Stopping run #{a.id}.")
 
 
 def cmd_jobs(a) -> None:
@@ -1220,6 +1221,7 @@ def main(argv: list[str] | None = None) -> None:
     wk.add_argument("--tier")
     sp = sub.add_parser("stop")
     sp.add_argument("id", type=int)
+    sp.add_argument("--force", action="store_true", help="kill the run immediately (SIGKILL) instead of asking it to stop cleanly")
     sub.add_parser("jobs")
     sub.add_parser("budget")
     lv = sub.add_parser("level")

@@ -116,7 +116,10 @@ export const useAddRunBudget = () =>
   useInvalidating(({ id, add }: { id: number; add: number }) => ok(api.POST('/api/runs/{run_id}/budget', { params: { path: { run_id: id } }, body: { add } })), [['status'], ['runs'], ['run'], ['budget']])
 
 export const useStopRun = () =>
-  useInvalidating((id: number) => ok(api.POST('/api/runs/{run_id}/stop', { params: { path: { run_id: id } } })), [['status'], ['runs'], ['run']])
+  useInvalidating((arg: number | { id: number; force?: boolean }) => {
+    const { id, force } = typeof arg === 'number' ? { id: arg, force: false } : arg
+    return ok(api.POST('/api/runs/{run_id}/stop', { params: { path: { run_id: id }, query: force ? { force: true } : undefined } }))
+  }, [['status'], ['runs'], ['run']])
 
 export const useLogin = () => {
   const qc = useQueryClient()

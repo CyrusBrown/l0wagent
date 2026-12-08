@@ -210,9 +210,9 @@ def test_gemini_cli_end_to_end_run_with_fake_runtime(tmp_path):
     try:
         st.login()
         # agy's Google sign-in token in the agent's home opens the gate
-        gdir = tmp_path / "agent-home" / ".gemini"
+        gdir = tmp_path / "agent-home" / ".gemini" / "antigravity-cli"
         gdir.mkdir(parents=True, exist_ok=True)
-        (gdir / "jetski-standalone-oauth-token").write_text("fake-google-token")
+        (gdir / "antigravity-oauth-token").write_text("fake-google-token")
 
         r = st.client.post("/api/providers/google-ai-pro")
         assert r.status_code == 200, r.text

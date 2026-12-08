@@ -214,9 +214,11 @@ function StatusChip() {
   useTimeFormat()
   const { data: st } = useStatus()
   const stop = useStopRun()
+  const [stopRequestedId, setStopRequestedId] = useState<number | null>(null)
   if (!st) return <span className="chip"><span className="dot" />…</span>
   const working = st.state === 'working'
-  const label = { working: 'Working', asleep: 'Asleep', dormant: 'Dormant', paused: 'Paused' }[st.state]
+  const stopping = Boolean(st.run_stopping) || (st.run_id != null && stopRequestedId === st.run_id)
+  const label = { working: stopping ? 'Stopping' : 'Working', asleep: 'Asleep', dormant: 'Dormant', paused: 'Paused' }[st.state]
   const text = working ? st.now : st.next_wakeup_at ? `next wakeup ${until(st.next_wakeup_at)}` : 'no wakeups planned'
   const budget = st.budget
     ? working && st.run_budget != null ? `${pts(st.run_used)} / ${pts(st.run_budget)} ${st.budget.unit}` : `${pts(st.budget.left)} ${st.budget.unit} left this ${st.budget.period ?? 'week'}`
@@ -230,7 +232,18 @@ function StatusChip() {
       <span className="muted">{budget}</span>
     </Link>
     {working && st.run_id && (
-      <button className="btn small danger" style={{ borderRadius: 999 }} disabled={stop.isPending} onClick={() => stop.mutate(st.run_id!)}>Stop</button>
+      <button
+        className="btn small danger"
+        style={{ borderRadius: 999 }}
+        title={stopping ? 'Kill the run immediately (SIGKILL)' : 'Ask the run to stop cleanly'}
+        disabled={stop.isPending}
+        onClick={() => {
+          const id = st.run_id!
+          stop.mutate({ id, force: stopping }, { onSuccess: () => { if (!stopping) setStopRequestedId(id) } })
+        }}
+      >
+        {stopping ? 'Force stop' : 'Stop'}
+      </button>
     )}
   </>
 }
