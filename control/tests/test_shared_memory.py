@@ -147,6 +147,27 @@ def test_agy_reviewer_argv_and_chronological_tool_updates(env_be):
     assert any(i.kind == "error" and "empty reply" in i.text for i in items)
 
 
+def test_agy_preinvocation_hook_registration_and_payload(tmp_path: Path):
+    hooks_file = tmp_path / "config" / "hooks.json"
+    hooks_file.parent.mkdir(parents=True)
+    hooks_file.write_text(json.dumps({"custom-hook": {"Stop": [{"command": "true"}]}}))
+    runner.ensure_agy_hooks(hooks_file)
+    cfg = json.loads(hooks_file.read_text())
+    assert "custom-hook" in cfg
+    assert cfg["l0w-delivery"]["PreInvocation"][0]["command"] == "/usr/local/bin/assistant-hook"
+
+    # assistant-hook returns valid JSON ({}) on agy PreInvocation when control is unreachable (never breaks agy)
+    hook_bin = REPO / "agent" / "bin" / "assistant-hook"
+    r = subprocess.run(
+        [sys.executable, str(hook_bin)],
+        input=json.dumps({"hookEventName": "PreInvocation", "invocationNum": 2}),
+        text=True, capture_output=True, check=False,
+        env={**os.environ, "CONTROL_URL": "http://127.0.0.1:9", "AGENT_API_TOKEN": "tok", "TMPDIR": str(tmp_path)},
+    )
+    assert r.returncode == 0
+    assert json.loads(r.stdout.strip()) == {}
+
+
 def test_opencode_plugin_declares_compaction_hook():
     src = (REPO / "agent" / "runner" / "opencode-plugin.js").read_text()
     assert "tool.execute.after" in src

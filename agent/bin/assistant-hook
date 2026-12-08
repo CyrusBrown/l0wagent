@@ -40,6 +40,7 @@ try:
             ev = json.loads(raw)
         except ValueError:
             ev = {}
+    is_agy = isinstance(ev, dict) and "hookEventName" in ev
     event_name = ev.get("hook_event_name") if isinstance(ev, dict) else None
     if event_name == "PreCompact" or (event_name == "SessionStart" and ev.get("source") == "compact"):
         ctx = COMPACT_FALLBACK
@@ -56,17 +57,29 @@ try:
         sys.exit(0)
     try:
         if time.time() - os.path.getmtime(STATE) < SKIP_S:
+            if is_agy:
+                print("{}")
             sys.exit(0)
     except OSError:
         pass
     body = (_fetch("/inbox?hook=true").get("text") or "").strip()
     if body:
         text = "[control notification]\n" + body + "\n\n(Handle this at a sensible point.)"
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": text}}))
+        if is_agy:
+            print(json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": text}}]}))
+        else:
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": text}}))
+    elif is_agy:
+        print("{}")
 except Exception:  # noqa: BLE001
     try:
         with open(STATE, "w"):
             pass
     except OSError:
+        pass
+    try:
+        if "is_agy" in locals() and is_agy:
+            print("{}")
+    except Exception:  # noqa: BLE001
         pass
 sys.exit(0)

@@ -582,6 +582,7 @@ async def _run_session(sid: str, req: SessionRequest) -> None:
                 env["OPENCODE_CONFIG"] = str(cfg_file)
                 argv = opencode_argv(req.model, req.effort, req.resume_session)
             elif gemini:
+                ensure_agy_hooks()
                 cfg_file = Path(tmp.name) / "agy-settings.json"
                 write_private(cfg_file, json.dumps(agy_settings()))
                 argv = gemini_argv(req.model, req.effort, req.resume_session, cfg_file)
@@ -864,6 +865,34 @@ async def auth_login_code(req: LoginCode, x_runner_token: str | None = Header(No
 
 
 GEMINI_DIR = Path.home() / ".gemini"
+AGY_HOOKS = GEMINI_DIR / "config" / "hooks.json"
+
+
+def ensure_agy_hooks(hooks_path: Path | None = None) -> None:
+    """Register l0wagent's PreInvocation delivery hook in ~/.gemini/config/hooks.json so
+    Antigravity CLI receives mid-run messages, ask answers, reviewer interjections, loop
+    warnings, and wrap-up reminders (preserving any other hooks the agent configured)."""
+    path = hooks_path or AGY_HOOKS
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        data: dict = {}
+        if path.is_file():
+            try:
+                loaded = json.loads(path.read_text())
+                if isinstance(loaded, dict):
+                    data = loaded
+            except (OSError, ValueError):
+                data = {}
+        entry = {
+            "PreInvocation": [
+                {"type": "command", "command": "/usr/local/bin/assistant-hook", "timeout": 10},
+            ]
+        }
+        if data.get("l0w-delivery") != entry:
+            data["l0w-delivery"] = entry
+            path.write_text(json.dumps(data, indent=2) + "\n")
+    except OSError:
+        pass
 # Where agy keeps its Google sign-in when told to use file storage (AGY_CLI_FORCE_FILE_TOKEN_STORAGE,
 # set in the image: the container has no keyring). Control reads the same paths to see the agent is signed in.
 # agy 1.5.23 writes ~/.gemini/antigravity-cli/antigravity-oauth-token; older builds used jetski-standalone-oauth-token.
@@ -1335,4 +1364,5 @@ if __name__ == "__main__":
         raise SystemExit("RUNNER_TOKEN is required")
     recover()
     seed_workspace()
+    ensure_agy_hooks()
     uvicorn.run(app, host=os.environ.get("RUNNER_HOST", "0.0.0.0"), port=int(os.environ.get("RUNNER_PORT", "8765")), log_level="warning")

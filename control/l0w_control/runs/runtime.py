@@ -235,7 +235,7 @@ class GeminiCli(ClaudeCode):
 
     name = "gemini-cli"
     label = "Antigravity CLI"
-    capabilities = Capabilities(hooks=False, resume=True, effort=True, subagents=True)
+    capabilities = Capabilities(hooks=True, resume=True, effort=True, subagents=True)
 
     def parse(self, ev: dict) -> Parsed:
         t = ev.get("type")
