@@ -498,14 +498,17 @@ def test_a_new_reviewer_conversation_orients_itself_first(be):
     assert "use it or lose it" in first[0] and first[0].rstrip().endswith("Writing the export")
     assert second[1] == "rv-day" and "Start of your day" not in second[0] and "New from the owner" not in second[0]
     assert "give it the next task" in first[2] and "skipping the protocol" in first[2]
-    # What the owner writes mid-run reaches the reviewer's next turn in full, once (run 40, 2026-11-25).
+    # What the owner writes mid-run reaches the reviewer's next turn in full, once (run 40, 2026-11-25),
+    # interleaved with the assistant's own replies so the reviewer doesn't ask it to re-answer (run 94).
     be.conv.post_owner_message(tid, "Don't wait on jobs; do other work meanwhile.", [], None)
+    be.conv.post_assistant_message(tid, "Got it — moved on to the backlog while the job runs.", rid)
     asyncio.run(be.reviewer.from_agent(rid, "ask", "May I wait for the job?"))
     asyncio.run(be.reviewer.from_agent(rid, "ask", "And now?"))
     third, fourth = prompts[2][0], prompts[3][0]
     assert "New from the owner" in third and "Don't wait on jobs; do other work meanwhile." in third and "Please move the pump" not in third
-    assert third.index("Don't wait on jobs") < third.index("May I wait for the job?")
-    assert "New from the owner" not in fourth
+    assert "[assistant]: Got it — moved on to the backlog while the job runs." in third
+    assert third.index("Don't wait on jobs") < third.index("Got it — moved on") < third.index("May I wait for the job?")
+    assert "New from the owner" not in fourth and "Got it — moved on" not in fourth
     assert "never tell the assistant something that contradicts them" in first[2] and "`AGREE` ends the run at once" in first[2]
 
 

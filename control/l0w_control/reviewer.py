@@ -167,16 +167,17 @@ class Reviewer:
 
     def _context(self, run: dict) -> str:
         parts = []
-        msgs = self.db.q("SELECT m.body, m.created_at, m.delivered_at, t.title FROM messages m JOIN threads t ON t.id=m.thread_id "
-                         "WHERE m.sender='owner' ORDER BY m.id DESC LIMIT 12")
+        msgs = self.db.q("SELECT m.sender, m.body, m.created_at, m.delivered_at, t.title FROM messages m JOIN threads t ON t.id=m.thread_id "
+                         "WHERE m.sender IN ('owner', 'assistant') ORDER BY m.id DESC LIMIT 20")
         if msgs:
             lines = []
             for m in reversed(msgs):
                 body = " ".join((m["body"] or "").split())
-                body = body if len(body) <= 600 else body[:597] + "…"
-                seen = "" if m["delivered_at"] else " (the assistant hasn't seen it yet)"
-                lines.append(f"- {m['created_at'][:16].replace('T', ' ')} in “{m['title']}”{seen}: {body}")
-            parts.append("The owner's recent messages, oldest first:\n" + "\n".join(lines))
+                cap = 600 if m["sender"] == "owner" else 400
+                body = body if len(body) <= cap else body[: cap - 3] + "…"
+                seen = " (the assistant hasn't seen it yet)" if m["sender"] == "owner" and not m["delivered_at"] else ""
+                lines.append(f"- {m['created_at'][:16].replace('T', ' ')} in “{m['title']}” [{m['sender']}]{seen}: {body}")
+            parts.append("Recent thread messages (owner & assistant), oldest first:\n" + "\n".join(lines))
         conv = getattr(self.runs, "conv", None)
         if conv:
             try:
@@ -199,26 +200,38 @@ class Reviewer:
         return "\n\n".join(parts)
 
     def _owner_news(self, key: str, first: bool) -> str:
-        """The owner's messages since this conversation's last turn, in full (a new conversation's orientation
-        already lists the recent ones). Watch updates used to say only "Delivered: 1 message", so the reviewer
-        contradicted directions it never saw (run 40, 2026-11-25: the owner said not to wait, it said wait)."""
+        """Thread messages (owner and assistant replies) since this conversation's last turn, in order
+        (a new conversation's orientation already lists the recent ones). Showing both sides keeps the
+        reviewer from contradicting owner directions (run 40) or telling the assistant to answer questions
+        it already replied to (run 94)."""
         seen_key = f"{key}:owner_seen"
-        top = self.db.q1("SELECT COALESCE(MAX(id), 0) AS n FROM messages WHERE sender='owner'")["n"]
+        top = self.db.q1("SELECT COALESCE(MAX(id), 0) AS n FROM messages WHERE sender IN ('owner', 'assistant')")["n"]
         row = self.db.q1("SELECT value FROM kv WHERE key=?", (seen_key,))
         self.db.ex("INSERT INTO kv(key, value, updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
                    (seen_key, json.dumps(top), self.db.now()))
         if first or row is None:
             return ""
-        msgs = self.db.q("SELECT m.body, m.created_at, t.title FROM messages m JOIN threads t ON t.id=m.thread_id "
-                         "WHERE m.sender='owner' AND m.id>? ORDER BY m.id LIMIT 20", (int(json.loads(row["value"])),))
+        msgs = self.db.q("SELECT m.sender, m.body, m.created_at, t.title FROM messages m JOIN threads t ON t.id=m.thread_id "
+                         "WHERE m.sender IN ('owner', 'assistant') AND m.id>? ORDER BY m.id LIMIT 30", (int(json.loads(row["value"])),))
         if not msgs:
             return ""
         lines = []
+        has_owner = False
         for m in msgs:
             at = self.budgets.local(parse(m["created_at"]))  # type: ignore[arg-type]
-            lines.append(f"- {at:%H:%M} in “{m['title']}”: {(m['body'] or '').strip()[:2000]}")
-        return ("New from the owner since your last turn (they outrank you; never tell the assistant otherwise):\n"
-                + "\n".join(lines) + "\n\n")
+            is_owner = m["sender"] == "owner"
+            has_owner = has_owner or is_owner
+            cap = 2000 if is_owner else 800
+            body = (m["body"] or "").strip()
+            body = body if len(body) <= cap else body[: cap - 1] + "…"
+            lines.append(f"- {at:%H:%M} in “{m['title']}” [{m['sender']}]: {body}")
+        heading = (
+            "New from the owner (and assistant replies) since your last turn "
+            "(the owner outranks you; never tell the assistant otherwise or ask it to redo a reply already sent below):\n"
+            if has_owner
+            else "New messages the assistant sent since your last turn:\n"
+        )
+        return heading + "\n".join(lines) + "\n\n"
 
     def _owner_text(self) -> str:
         text = (self.budgets.instructions().reviewer_text or "").strip()
