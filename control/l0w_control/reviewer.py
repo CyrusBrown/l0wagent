@@ -52,7 +52,7 @@ MODE_TEXT = {
 # The end-of-run rule, by the owner's USE_WHOLE_BUDGET setting (2026-11-18; on = the old assistant's mindset).
 STOP_TEXT = {
     True: ("**the default is no.** The owner runs on use it or lose it: what the wakeup leaves unspent isn't saved for anything, "
-           "and \"the planned work is done\" is not a reason to stop. Its own `CLAUDE.md` may say to stop when the plan is done; that "
+           "and \"the planned work is done\" is not a reason to stop. Its own `ASSISTANT.md` may say to stop when the plan is done; that "
            "doesn't apply. Look at its backlog, free-time queue, roadmap and projects, and name the next concrete task (what, where, "
            "what done looks like). If the backlog is genuinely exhausted, tell it to write new substantial backlog items and start the "
            "first. Never push it into busywork. Agree only when continuing really has no value: the budget is nearly spent, or "
@@ -269,8 +269,8 @@ class Reviewer:
                            (key, json.dumps(out["session_id"]), self.db.now()))
             self._count(run, out, spec["runtime"], resumed=bool(payload.get("resume_session")))
             text = (out.get("text") or "").strip()
-            if not out.get("ok") and not text:
-                self._timeline(run_id, Item("error", "The reviewer's turn failed", True))
+            if not text:
+                self._timeline(run_id, Item("error", "The reviewer returned an empty reply" if out.get("ok") else "The reviewer's turn failed", True))
                 return None, None
             quiet = text.upper().startswith("QUIET") and len(text) < 40
             mid = self._add(run_id, "reviewer", "quiet" if quiet else "reply", text or "QUIET")

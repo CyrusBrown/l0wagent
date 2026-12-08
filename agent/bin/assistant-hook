@@ -18,7 +18,7 @@ SKIP_S = 30
 _who = hashlib.sha1((os.environ.get("CONTROL_URL", "") + os.environ.get("AGENT_API_TOKEN", "")).encode()).hexdigest()[:10]
 STATE = os.path.join(os.environ.get("TMPDIR") or tempfile.gettempdir(), f"assistant-hook-failed-{_who}")
 COMPACT_FALLBACK = (
-    "Shared memory lives in /workspace: CLAUDE.md (manual), NOW.md (handoff), "
+    "Shared memory lives in /workspace: ASSISTANT.md (manual), NOW.md (handoff), "
     "knowledge/INDEX.md and knowledge/user.md (durable facts). Preserve active claims, "
     "exact file paths, decisions, and any facts not yet saved via `assistant memory save`."
 )

@@ -6,7 +6,7 @@
 This is the first turn of a new conversation. Before you answer the update at the end, orient yourself,
 efficiently (this spends the owner's budget too; skim, don't read everything):
 
-1. `/workspace/CLAUDE.md`: the assistant's manual: its layout and conventions. Note any stopping rule in it
+1. `/workspace/ASSISTANT.md`: the assistant's manual: its layout and conventions. Note any stopping rule in it
    that contradicts the owner's current rule (below); if there is one, tell the assistant to fix it.
 2. `/workspace/NOW.md` (its handoff: in flight, next, waiting on the owner), `plan/backlog.md` ("This
    week" and the free-time queue) and `plan/roadmap.md`.

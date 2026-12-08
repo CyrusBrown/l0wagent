@@ -187,6 +187,14 @@ def seed_workspace() -> None:
         _git("init", "-q", "-b", "main")
         _git("add", "-A")
         _git("commit", "-q", "--allow-empty", "-m", "Seed workspace")
+    # Migrate older workspaces from CLAUDE.md → ASSISTANT.md once (preserving git history).
+    old_manual, new_manual = WORKSPACE / "CLAUDE.md", WORKSPACE / "ASSISTANT.md"
+    if old_manual.is_file() and not new_manual.exists():
+        r = _git("mv", "CLAUDE.md", "ASSISTANT.md")
+        if r.returncode != 0:
+            old_manual.rename(new_manual)
+        else:
+            _git("commit", "-q", "-m", "Rename manual CLAUDE.md to ASSISTANT.md")
 
 
 # ── running a session ─────────────────────────────────────────────────────
@@ -249,19 +257,44 @@ def claude_argv(req: SessionRequest, system_file: Path) -> list[str]:
     return argv
 
 
+def workspace_manual(workspace: Path | None = None) -> Path | None:
+    """The assistant's manual in /workspace: ASSISTANT.md (falling back to legacy CLAUDE.md)."""
+    ws = workspace if workspace is not None else WORKSPACE
+    for name in ("ASSISTANT.md", "CLAUDE.md"):
+        p = ws / name
+        if p.is_file():
+            return p
+    return None
+
+
+def _manual_block(manual_path: Path | None) -> str:
+    if manual_path is None or not manual_path.is_file():
+        return ""
+    try:
+        manual = manual_path.read_text(errors="replace").strip()
+    except OSError:
+        return ""
+    if not manual:
+        return ""
+    name = manual_path.name
+    if len(manual) > MANUAL_MAX_CHARS:
+        manual = manual[:MANUAL_MAX_CHARS] + f"\n… [manual truncated; read /workspace/{name} for the rest]"
+    return f"## Your manual (/workspace/{name})\n\n" + manual
+
+
 def opencode_config(system_file: Path, reviewer: bool = False, mcp: dict[str, dict] | None = None, workspace: Path | None = None) -> dict:
     """opencode's config for one session: our system prompt as the `l0w` agent, the delivery
     plugin (not for the reviewer), no prompts for permissions, no sharing or self-updates."""
-    # Pass /workspace/CLAUDE.md explicitly in `instructions` so an accidental AGENTS.md can never
-    # shadow the shared manual; opencode also finds skills in .claude/skills/**/SKILL.md.
+    # Pass /workspace/ASSISTANT.md (or legacy CLAUDE.md) explicitly in `instructions` so an accidental
+    # AGENTS.md can never shadow the shared manual; opencode also finds skills in .claude/skills/**/SKILL.md.
     permission = {"*": "allow", "external_directory": "allow"}
     if reviewer:
         permission.update(edit="deny")
     cfg: dict = {"$schema": "https://opencode.ai/config.json", "autoupdate": False, "share": "disabled", "permission": permission,
                  "agent": {"l0w": {"mode": "primary", "prompt": "{file:" + str(system_file) + "}"}}}
     if not reviewer:
-        manual = (workspace if workspace is not None else WORKSPACE) / "CLAUDE.md"
-        if manual.is_file():
+        manual = workspace_manual(workspace)
+        if manual is not None:
             cfg["instructions"] = [str(manual)]
         if OPENCODE_PLUGIN.is_file():
             cfg["plugin"] = [f"file://{OPENCODE_PLUGIN}"]
@@ -302,26 +335,21 @@ def agy_prompt_line(prompt: str, system_append: str, resumed: bool, manual_path:
     if not resumed:
         if system_append.strip():
             parts.append(system_append.strip())
-        if manual_path is not None and manual_path.is_file():
-            try:
-                manual = manual_path.read_text(errors="replace").strip()
-                if manual:
-                    if len(manual) > MANUAL_MAX_CHARS:
-                        manual = manual[:MANUAL_MAX_CHARS] + "\n… [manual truncated; read /workspace/CLAUDE.md for the rest]"
-                    parts.append("## Your manual (/workspace/CLAUDE.md)\n\n" + manual)
-            except OSError:
-                pass
+        block = _manual_block(manual_path)
+        if block:
+            parts.append(block)
     text = ("\n\n---\n\n".join(parts) + "\n\n---\n\n" + prompt) if parts else prompt
     return (json.dumps({"event": "user", "message": {"content": text}}) + "\n").encode()
 
 
 def gemini_argv(model: str, effort: str | None = None, resume: str | None = None,
                 settings_file: Path | None = None, reviewer: bool = False) -> list[str]:
-    argv = [GEMINI, "--input-format", "stream-json", "--output-format", "stream-json", "--disable-slash-commands"]
+    # Print mode (`--input-format stream-json`) cancels the turn if any tool asks for confirmation,
+    # so the reviewer needs --dangerously-skip-permissions too (OS permissions on the `reviewer`
+    # unix account enforce read-only access to /workspace and /work).
+    argv = [GEMINI, "--input-format", "stream-json", "--output-format", "stream-json", "--disable-slash-commands", "--dangerously-skip-permissions"]
     if reviewer:
-        argv += ["--mode", "plan", "--add-dir", str(WORKSPACE)]
-    else:
-        argv += ["--dangerously-skip-permissions"]
+        argv += ["--add-dir", str(WORKSPACE), "--add-dir", "/work"]
     if settings_file:
         argv += ["--settings", str(settings_file)]
     m = AGY_MODEL_ALIAS.get(model, model) if model else ""
@@ -341,6 +369,7 @@ class AgyFilter:
     def __init__(self, model: str):
         self.model = AGY_MODEL_ALIAS.get(model, model) if model else ""
         self._text: dict[int, list[str]] = {}
+        self._tool_started: set[int] = set()
 
     def process(self, ev: dict) -> dict | None:
         kind = ev.get("event")
@@ -362,8 +391,17 @@ class AgyFilter:
                 if full:
                     su["text"] = full
                 return ev
-            if stype == "tool" and state != "DONE":
-                return None
+            if stype == "tool":
+                if state != "DONE":
+                    info = su.get("tool_info") or {}
+                    if idx not in self._tool_started and (info.get("name") or su.get("tool_name")):
+                        self._tool_started.add(idx)
+                        return ev
+                    return None
+                if idx in self._tool_started:
+                    self._tool_started.discard(idx)
+                    su["_update_only"] = True
+                return ev
             return ev
         if kind == "result":
             res = ev.get("result")
@@ -548,6 +586,12 @@ async def _run_session(sid: str, req: SessionRequest) -> None:
                 write_private(cfg_file, json.dumps(agy_settings()))
                 argv = gemini_argv(req.model, req.effort, req.resume_session, cfg_file)
             else:
+                manual = workspace_manual()
+                # Claude Code natively auto-loads CLAUDE.md, but not ASSISTANT.md: append ASSISTANT.md explicitly.
+                if manual is not None and manual.name != "CLAUDE.md":
+                    block = _manual_block(manual)
+                    if block:
+                        system_file.write_text((req.system_append.rstrip() + "\n\n---\n\n" + block) if req.system_append.strip() else block)
                 argv = claude_argv(req, system_file)
             oc = OpencodeResult(req.resume_session) if opencode else None
             agy_flt = AgyFilter(req.model) if gemini else None
@@ -571,7 +615,7 @@ async def _run_session(sid: str, req: SessionRequest) -> None:
             err_task = asyncio.create_task(read_stderr())
             watch_task = asyncio.create_task(_watch_cli(sid, f, lambda: proc))
             assert proc.stdin and proc.stdout
-            stdin_payload = agy_prompt_line(prompt, req.system_append, bool(req.resume_session), manual_path=WORKSPACE / "CLAUDE.md") if gemini else prompt.encode()
+            stdin_payload = agy_prompt_line(prompt, req.system_append, bool(req.resume_session), manual_path=workspace_manual()) if gemini else prompt.encode()
             proc.stdin.write(stdin_payload)
             await proc.stdin.drain()
             proc.stdin.close()
@@ -1170,7 +1214,11 @@ async def consult(req: ConsultRequest, x_runner_token: str | None = Header(None)
                             m_name = res.get("model") or out["model"] or req.model
                             out["messages"].append({"id": out["session_id"], "model": m_name, "usage": u})
                             status = (res.get("status") or "").upper()
-                            out.update(ok=status == "SUCCESS", text=res.get("response") or res.get("error") or out["text"], usage=u, model=m_name)
+                            ok = status == "SUCCESS"
+                            text = res.get("response") or res.get("error") or out["text"]
+                            if not ok and not text and status:
+                                text = f"Antigravity CLI ended with status {status}"
+                            out.update(ok=ok, text=text, usage=u, model=m_name)
                         elif ev.get("type") == "result":  # legacy fallback
                             stats = ev.get("stats") or {}
                             u = {"input_tokens": int(stats.get("input_tokens") or 0), "output_tokens": int(stats.get("output_tokens") or 0),

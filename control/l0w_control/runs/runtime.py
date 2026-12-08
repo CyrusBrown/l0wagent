@@ -259,17 +259,19 @@ class GeminiCli(ClaudeCode):
                 text = (su.get("text") or su.get("text_delta") or "").strip()
                 if text:
                     p.items.append(Item("text", _clip(text, RESULT_MAX)))
-            elif stype == "tool" and state == "DONE":
+            elif stype == "tool":
                 info = su.get("tool_info") or {}
                 name = info.get("name") or su.get("tool_name") or "tool"
                 params = info.get("parameters") or {}
                 tid = f"step_{su.get('step_index', 0)}"
-                p.items.append(Item("tool", _tool_summary(name, params), False,
-                                    {"id": tid, "name": name,
-                                     "input": {k: _clip(v, 2000) if isinstance(v, str) else v for k, v in params.items()}}))
-                err = info.get("error")
-                out = (err.get("message") if isinstance(err, dict) else str(err)) if err else (info.get("output") or "")
-                p.tool_results.append((tid, _clip(out, 2000), bool(err)))
+                if state != "DONE" or not su.get("_update_only"):
+                    p.items.append(Item("tool", _tool_summary(name, params), False,
+                                        {"id": tid, "name": name,
+                                         "input": {k: _clip(v, 2000) if isinstance(v, str) else v for k, v in params.items()}}))
+                if state == "DONE":
+                    err = info.get("error")
+                    out = (err.get("message") if isinstance(err, dict) else str(err)) if err else (info.get("output") or "")
+                    p.tool_results.append((tid, _clip(out, 2000), bool(err)))
             return p
         if kind == "result":
             res = ev.get("result") or {}

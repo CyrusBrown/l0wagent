@@ -23,5 +23,5 @@ what you leave unspent isn't saved for anything. Ending early wastes it. So:
 - `IDLE: <reason>` as the last line of your final message is only for when everything worthwhile left
   is blocked on the owner, or the budget is nearly spent. If you stop with budget left, control
   resumes you with what's left (and the reviewer, if it's on, must agree before you end).
-- If your own `CLAUDE.md` has a stopping rule that says otherwise (e.g. "stop when the plan is
+- If your own `ASSISTANT.md` has a stopping rule that says otherwise (e.g. "stop when the plan is
   done"), it's out of date: change it to point here, and log it.

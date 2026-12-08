@@ -10,7 +10,7 @@ const HOOK = process.env.L0W_HOOK || "/usr/local/bin/assistant-hook"
 
 const COMPACT_CONTEXT = [
   "Shared memory lives in /workspace (this survives compaction and is shared across all providers):",
-  "- /workspace/CLAUDE.md (manual), /workspace/NOW.md (current handoff), /workspace/knowledge/INDEX.md and /workspace/knowledge/user.md (durable facts).",
+  "- /workspace/ASSISTANT.md (manual), /workspace/NOW.md (current handoff), /workspace/knowledge/INDEX.md and /workspace/knowledge/user.md (durable facts).",
   "- Preserve in the compaction summary: active claims/thread IDs, exact file paths, decisions made, and any newly learned facts or progress not yet written to NOW.md, journal/, or `assistant memory save`.",
   "- After compaction, check NOW.md and save any durable facts immediately so nothing is lost if the run stops.",
 ].join("\n")

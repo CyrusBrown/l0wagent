@@ -353,7 +353,7 @@ def compact_context(request: Request) -> dict:
     run_id = be.runs_mgr.active_run_id()
     lines = [
         "Shared memory lives in /workspace (shared across all providers and survives compaction):",
-        "- /workspace/CLAUDE.md (manual), /workspace/NOW.md (current handoff), /workspace/knowledge/INDEX.md and /workspace/knowledge/user.md.",
+        "- /workspace/ASSISTANT.md (manual), /workspace/NOW.md (current handoff), /workspace/knowledge/INDEX.md and /workspace/knowledge/user.md.",
         "- Preserve in the compaction summary: active claims/thread IDs, exact file paths, decisions made, "
         "and any newly learned facts not yet written via `assistant memory save` or `NOW.md`.",
     ]

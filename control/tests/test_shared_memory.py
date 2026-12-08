@@ -61,18 +61,21 @@ def add_run(be: SqliteBackend, **kw) -> int:
 
 
 # ── 1. Runtime config parity ───────────────────────────────────────────────
-def test_runtime_configs_share_claude_md_and_disable_auto_memory(tmp_path: Path):
+def test_runtime_configs_share_assistant_md_and_disable_auto_memory(tmp_path: Path, monkeypatch):
     settings = json.loads((REPO / "agent" / "runner" / "claude-settings.json").read_text())
     assert settings.get("autoMemoryEnabled") is False
+    assert (REPO / "agent" / "seed" / "ASSISTANT.md").is_file()
+    assert not (REPO / "agent" / "seed" / "CLAUDE.md").exists()
 
     ws = tmp_path / "ws"
     ws.mkdir()
-    manual = ws / "CLAUDE.md"
+    manual = ws / "ASSISTANT.md"
     manual.write_text("# Shared Manual\n\nAlways store facts in /workspace/knowledge/.\n")
     (ws / "AGENTS.md").write_text("# Shadow attempt\n")
     sys_file = tmp_path / "system.md"
     sys_file.write_text("Core prompt")
 
+    assert runner.workspace_manual(ws) == manual
     cfg = runner.opencode_config(sys_file, workspace=ws)
     assert cfg["instructions"] == [str(manual)]
     assert cfg["agent"]["l0w"]["prompt"] == "{file:" + str(sys_file) + "}"
@@ -81,11 +84,67 @@ def test_runtime_configs_share_claude_md_and_disable_auto_memory(tmp_path: Path)
 
     first = json.loads(runner.agy_prompt_line("Run brief", "Core prompt", resumed=False, manual_path=manual))
     assert "Core prompt" in first["message"]["content"]
+    assert "Your manual (/workspace/ASSISTANT.md)" in first["message"]["content"]
     assert "Shared Manual" in first["message"]["content"]
     assert "Run brief" in first["message"]["content"]
 
     resumed = json.loads(runner.agy_prompt_line("Carry on", "Core prompt", resumed=True, manual_path=manual))
     assert resumed["message"]["content"] == "Carry on"
+
+    # Legacy fallback: an unmigrated CLAUDE.md is still picked up, and seed_workspace migrates it cleanly.
+    legacy_ws = tmp_path / "legacy"
+    legacy_ws.mkdir()
+    legacy_manual = legacy_ws / "CLAUDE.md"
+    legacy_manual.write_text("# Legacy Manual\n")
+    assert runner.workspace_manual(legacy_ws) == legacy_manual
+    monkeypatch.setattr(runner, "WORKSPACE", legacy_ws)
+    monkeypatch.setattr(runner, "SEED", tmp_path / "no-seed")
+    runner.seed_workspace()
+    assert not legacy_manual.exists()
+    assert (legacy_ws / "ASSISTANT.md").read_text() == "# Legacy Manual\n"
+
+
+def test_agy_reviewer_argv_and_chronological_tool_updates(env_be):
+    _, be = env_be
+    argv = runner.gemini_argv("gemini-4-carbon", "medium", reviewer=True)
+    assert "--dangerously-skip-permissions" in argv
+    assert "--mode" not in argv
+    assert "--add-dir" in argv
+
+    # AgyFilter emits tool on first RUNNING update, skips dupes, marks DONE _update_only so timeline stays chronological
+    flt = runner.AgyFilter("gemini-4-neon")
+    running1 = {"event": "step_update", "step_update": {"step_type": "tool", "state": "RUNNING", "step_index": 7,
+                                                        "tool_info": {"name": "Bash", "parameters": {"command": "assistant reviewer ask hi"}}}}
+    running2 = {"event": "step_update", "step_update": {"step_type": "tool", "state": "RUNNING", "step_index": 7,
+                                                        "tool_info": {"name": "Bash", "parameters": {"command": "assistant reviewer ask hi"}}}}
+    done = {"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE", "step_index": 7,
+                                                    "tool_info": {"name": "Bash", "parameters": {"command": "assistant reviewer ask hi"}, "output": "ok"}}}
+    ev1 = flt.process(running1)
+    assert ev1 is not None
+    assert flt.process(running2) is None
+    ev3 = flt.process(done)
+    assert ev3 is not None and ev3["step_update"].get("_update_only") is True
+
+    from l0w_control.runs.runtime import ADAPTERS
+    ad = ADAPTERS["gemini-cli"]
+    p1 = ad.parse(ev1)
+    assert len(p1.items) == 1 and p1.items[0].kind == "tool" and p1.tool_results == []
+    p3 = ad.parse(ev3)
+    assert p3.items == [] and p3.tool_results == [("step_7", "ok", False)]
+
+    # Empty reviewer reply must never emit a blank "Reviewer: " timeline row
+    rid = add_run(be, reviewer_mode="gate")
+
+    class EmptyReviewerRunner:
+        async def consult(self, payload):
+            return {"ok": True, "text": "", "session_id": "s1", "usage": {}, "messages": []}
+
+    be.reviewer.runner = EmptyReviewerRunner()  # type: ignore[assignment]
+    reply, mid = asyncio.run(be.reviewer.turn(rid, "check this", "ask"))
+    assert reply is None and mid is None
+    items = be.timeline(rid, "detailed", None, None)
+    assert not any(i.text.strip() == "Reviewer:" for i in items)
+    assert any(i.kind == "error" and "empty reply" in i.text for i in items)
 
 
 def test_opencode_plugin_declares_compaction_hook():

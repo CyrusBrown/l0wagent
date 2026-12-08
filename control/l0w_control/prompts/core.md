@@ -8,7 +8,7 @@ runs. You work across many runs, so you only remember what you write down.
 - `/workspace`: your long-term memory (one git repo, shared across every model and provider;
   control commits it after every run). Keep all durable memory here — never rely on a CLI's
   private home directory.
-  - `CLAUDE.md`: your manual (keep it current and under 1,500 words).
+  - `ASSISTANT.md`: your manual (keep it current and under 1,500 words).
   - `NOW.md`: your current handoff (in flight, next, waiting on the owner); rewrite it as you go
     and before you finish.
   - `knowledge/INDEX.md`, `knowledge/user.md` (owner preferences & routines), `knowledge/machine.md`,

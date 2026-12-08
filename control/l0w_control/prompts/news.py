@@ -204,8 +204,9 @@ first message; they carry the same weight as on Claude. Its tools have their own
     ("2026-12-07", "Shared memory across all providers, `assistant memory`, and wrap-up reminders", """\
 Memory and run tooling now work the same across Claude Code, opencode and Antigravity CLI (`agy`):
 - Every brief now opens with a compact snapshot of `/workspace/NOW.md`, `knowledge/user.md` and `knowledge/INDEX.md`
-  plus active project docs (`projects/<slug>.md`) when claims or the wakeup reference a project; `CLAUDE.md` is loaded
-  explicitly on every runtime and Claude's private auto-memory is off so nothing is siloed.
+  plus active project docs (`projects/<slug>.md`) when claims or the wakeup reference a project; your workspace manual is
+  now `ASSISTANT.md` (renamed from `CLAUDE.md` automatically on startup), loaded explicitly on every runtime, and Claude's
+  private auto-memory is off so nothing is siloed.
 - New `assistant memory` commands: `assistant memory list`, `assistant memory read SLUG`,
   `assistant memory save SLUG --summary "…" [--status verified|assumed] [--source "…"] [--append] TEXT|-`
   (writes `/workspace/knowledge/<slug>.md`, updates `knowledge/INDEX.md`, and flags similar existing notes to avoid duplicates),

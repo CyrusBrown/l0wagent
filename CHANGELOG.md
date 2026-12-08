@@ -31,6 +31,13 @@ Each release's section becomes its GitHub release notes, which the app shows in 
   available as `./l0w stop <id> --force`).
 - Fixed: Google AI Pro (`agy`) sign-in detection now checks `~/.gemini/antigravity-cli/antigravity-oauth-token` (falling
   back to `~/.gemini/jetski-standalone-oauth-token`), fixing OAuth login timing out on `agy` 1.5.23's onboarding screen.
+- **Provider-neutral workspace manual (`ASSISTANT.md`):** the assistant's manual in `/workspace` is now `ASSISTANT.md`
+  (existing workspaces migrate automatically from `CLAUDE.md` on startup while preserving git history) and is loaded
+  explicitly on Claude Code, OpenCode, and Antigravity CLI.
+- Fixed: Antigravity CLI (`agy`) reviewer turns no longer get cancelled when running read-only shell commands (removed
+  `--mode plan`, added `--dangerously-skip-permissions` alongside OS-level `reviewer` user isolation), empty reviewer
+  replies are logged as errors instead of blank `Reviewer:` rows, and `agy` tool cards now appear when the tool starts
+  (keeping tool and reviewer timeline entries in chronological order).
 
 ## 0.8.1
 

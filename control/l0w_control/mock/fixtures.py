@@ -279,7 +279,7 @@ def build(now: datetime | None = None) -> World:
         return {"size": size, "at": ago(days=days_ago), "run": run, "owner": owner}
 
     w.files = {
-        "workspace": {"_git": True, "CLAUDE.md": f(5200, 6, 117), "NOW.md": f(900, 0, 123),
+        "workspace": {"_git": True, "ASSISTANT.md": f(5200, 6, 117), "NOW.md": f(900, 0, 123),
                       "plan": {"backlog.md": f(2100, 0, 123), "roadmap.md": f(1500, 9, 110)},
                       "journal": {"2026": {"11-14.md": f(900, 0, 123), "11-12.md": f(1400, 2, 120), "11-10.md": f(1100, 4, 119)}},
                       "knowledge": {"INDEX.md": f(700, 2, 120), "user.md": f(2200, 5, 117), "machine.md": f(1600, 2, 120), "esp32-dst.md": f(1300, 0, 123)},
